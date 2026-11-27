@@ -1,0 +1,331 @@
+package com.kotha.voice
+
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/**
+ * Records the mic and turns speech into text with as little waiting after ✓ as possible:
+ *
+ *  1. Pieces: in fast mode the audio is cut at natural pauses and each piece is written in the
+ *     background while you keep talking (up to 4 at once).
+ *  2. Speculation: the moment you pause, the unsent tail is sent too. If you press ✓ without
+ *     saying anything more, that answer is already on its way (or done), so nothing new is sent.
+ *  3. Piece size adapts to the free-tier rate limit, so we never trigger "too many requests".
+ *  4. Silence is trimmed and audio is compressed before upload.
+ *  5. The final punctuation pass has a hard time limit; if it is slow, the text is delivered without it.
+ */
+class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
+
+    interface Callback {
+        fun onFinal(text: String, speakMs: Long)
+        /** [audio] is the full recording when it failed because of the network, so it can be retried later. */
+        fun onFailed(message: String, audio: ByteArray?, speakMs: Long)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val pool: ExecutorService = Executors.newFixedThreadPool(4)
+    private val client = GeminiClient(prefs)
+    private val live = prefs.liveMode
+
+    private class Piece(val pcm: ByteArray, val future: Future<String?>)
+    private val pieces = mutableListOf<Piece>()           // guarded by synchronized(pieces)
+    @Volatile private var lastError: GeminiClient.GeminiException? = null
+
+    /** A request sent at a pause, before we know whether it is the end. */
+    private class Spec(val frameCount: Int, val pcm: ByteArray, val future: Future<String?>)
+    private var spec: Spec? = null                         // recorder thread only (or after it stopped)
+
+    private var record: AudioRecord? = null
+    private var thread: Thread? = null
+    @Volatile private var running = false
+    @Volatile private var cancelled = false
+
+    private val chunk = ByteArrayOutputStream()
+    private val frameSpeech = ArrayList<Boolean>()
+    private val frameEnds = ArrayList<Int>()
+    private val session = ByteArrayOutputStream()
+    private var chunkMs = 0L
+    private var speechMs = 0L
+    private var silenceRun = 0L
+    private var noiseFloor = 300.0
+    private var totalMs = 0L
+    private var peak = 0
+
+    @Volatile var level = 0f
+        private set
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        val frame = SAMPLE_RATE / 10 // 100 ms
+        val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minBuf <= 0) return false
+        val r = try {
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf, frame * 4))
+        } catch (e: Exception) { return false }
+        if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return false }
+        try { r.startRecording() } catch (e: Exception) { r.release(); return false }
+
+        // Open the connection now (TLS handshake) while the user is still talking.
+        pool.execute { client.warmUp() }
+
+        record = r
+        running = true
+        thread = Thread({
+            val buf = ShortArray(frame)
+            val bytes = ByteBuffer.allocate(frame * 2).order(ByteOrder.LITTLE_ENDIAN)
+            while (running) {
+                var got = 0
+                while (got < frame && running) {
+                    val n = r.read(buf, got, frame - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                if (got <= 0) continue
+                bytes.clear()
+                var sum = 0.0
+                var localPeak = 0
+                for (i in 0 until got) {
+                    val s = buf[i].toInt()
+                    sum += (s * s).toDouble()
+                    localPeak = max(localPeak, abs(s))
+                    bytes.putShort(buf[i])
+                }
+                chunk.write(bytes.array(), 0, got * 2)
+                session.write(bytes.array(), 0, got * 2)
+                process(sqrt(sum / got), localPeak, got * 1000L / SAMPLE_RATE)
+            }
+        }, "voxa-mic")
+        thread?.priority = Thread.MAX_PRIORITY
+        thread?.start()
+        return true
+    }
+
+    private fun process(rms: Double, localPeak: Int, ms: Long) {
+        peak = max(peak, localPeak)
+        level = level * 0.55f + (localPeak / 11000f).coerceIn(0f, 1f) * 0.45f
+        chunkMs += ms
+        totalMs += ms
+
+        val threshold = max(350.0, noiseFloor * 2.6)
+        val speech = rms > threshold
+        frameSpeech.add(speech)
+        frameEnds.add(chunk.size())
+        if (speech) {
+            speechMs += ms
+            silenceRun = 0
+            spec = null // speaking again: the earlier guess is no longer the end
+        } else {
+            silenceRun += ms
+            noiseFloor = noiseFloor * 0.96 + rms * 0.04
+        }
+
+        val budget = RateBudget.left()
+        if (live) {
+            if (chunkMs >= RateBudget.minPieceMs() && silenceRun >= PAUSE_MS && speechMs >= 700) cut()
+            else if (chunkMs >= MAX_PIECE_MS) cut()
+            else if (spec == null && silenceRun >= SPEC_PAUSE_MS && speechMs >= 400 && budget >= 3) speculate()
+        } else if (spec == null && silenceRun >= SPEC_PAUSE_MS && speechMs >= 400 && chunkMs <= 30_000 && budget >= 3) {
+            speculate()
+        }
+        if (totalMs >= MAX_TOTAL_MS) running = false
+    }
+
+    val isRunning get() = running
+
+    /** Current piece with the silence before and after the speech removed. */
+    private fun trimmedChunk(): ByteArray? {
+        val first = frameSpeech.indexOfFirst { it }
+        if (first < 0) return null
+        val last = frameSpeech.indexOfLast { it }
+        val all = chunk.toByteArray()
+        val startFrame = (first - KEEP_BEFORE).coerceAtLeast(0)
+        val endFrame = (last + KEEP_AFTER).coerceAtMost(frameEnds.size - 1)
+        val startByte = if (startFrame == 0) 0 else frameEnds[startFrame - 1]
+        return all.copyOfRange(startByte, frameEnds[endFrame])
+    }
+
+    private fun speculate() {
+        val pcm = trimmedChunk() ?: return
+        val ctx = doneContext()
+        spec = Spec(frameSpeech.size, pcm, pool.submit<String?> { transcribeWithRetry(pcm, ctx, fragment = false) })
+    }
+
+    /** Ends the current piece. Reuses the speculative request if nothing was said after it. */
+    private fun cut(minSpeechMs: Long = 300, final: Boolean = false) {
+        val s = spec
+        val reusable = s != null && (s.frameCount until frameSpeech.size).none { frameSpeech[it] }
+        if (reusable && s != null) {
+            synchronized(pieces) { pieces.add(Piece(s.pcm, s.future)) }
+        } else if (speechMs >= minSpeechMs) {
+            trimmedChunk()?.let { pcm ->
+                val ctx = doneContext()
+                val f = pool.submit<String?> { transcribeWithRetry(pcm, ctx, fragment = live && !final) }
+                synchronized(pieces) { pieces.add(Piece(pcm, f)) }
+            }
+        }
+        spec = null
+        chunk.reset(); frameSpeech.clear(); frameEnds.clear()
+        chunkMs = 0; speechMs = 0; silenceRun = 0
+    }
+
+    /** Text of the pieces already finished, used as context for the next one. */
+    private fun doneContext(): String = synchronized(pieces) {
+        joined(pieces.map { p -> if (p.future.isDone) try { p.future.get() } catch (_: Exception) { null } else null })
+    }
+
+    private fun transcribeWithRetry(pcm: ByteArray, context: String, fragment: Boolean): String? {
+        val waits = longArrayOf(800, 2000, 4500)
+        var attempt = 0
+        while (!cancelled) {
+            try {
+                RateBudget.record()
+                return client.transcribePcm(pcm, context, fragment)
+            } catch (e: GeminiClient.GeminiException) {
+                lastError = e
+                if (!e.retryable || attempt >= waits.size) return null
+                Thread.sleep(waits[attempt++])
+            } catch (e: Exception) {
+                lastError = GeminiClient.GeminiException(e.message ?: "")
+                return null
+            }
+        }
+        return null
+    }
+
+    /** Stop recording, send what is left, and deliver the full text as soon as every piece is done. */
+    fun finish() {
+        running = false
+        thread?.join(1500)
+        stopMic()
+        val speakMs = totalMs
+        if (peak < 150) {
+            cancelled = true
+            pool.shutdownNow()
+            cb.onFailed(L.t("মাইক থেকে কোনো শব্দ আসেনি। অন্য কোনো অ্যাপ মাইক ব্যবহার করছে কি?", "No sound from the mic. Is another app using it?"), null, speakMs)
+            return
+        }
+        cut(minSpeechMs = 200, final = true)
+        Thread({
+            val list = synchronized(pieces) { pieces.toList() }
+            val texts = list.map { p -> try { p.future.get() } catch (_: Exception) { null } }.toMutableList()
+            // One more try for failed pieces (the network may be back now).
+            for (i in texts.indices) {
+                if (texts[i] != null || cancelled) continue
+                texts[i] = try { RateBudget.record(); client.transcribePcm(list[i].pcm, joined(texts.take(i))) }
+                catch (e: GeminiClient.GeminiException) { lastError = e; null }
+            }
+            if (cancelled) return@Thread
+            val failed = texts.any { it == null }
+            val joinedText = joined(texts)
+            // Several pieces: quick punctuation pass, but never wait more than POLISH_WAIT_MS for it.
+            val text = if (!failed && texts.size > 1 && joinedText.isNotBlank()) {
+                val f = pool.submit<String> { client.polish(joinedText) }
+                try { f.get(POLISH_WAIT_MS, TimeUnit.MILLISECONDS) } catch (_: Exception) { joinedText }
+            } else joinedText
+            val err = lastError
+            val audio = if (failed) session.toByteArray() else null
+            main.post {
+                if (cancelled) return@post
+                when {
+                    failed -> cb.onFailed(
+                        if (err?.code == -1) L.t("নেট দুর্বল। রেকর্ডিং ইতিহাসে রাখা হয়েছে, পরে আবার পাঠান", "Weak internet. The recording is saved in History, send it again later")
+                        else (err?.userMessage ?: L.t("লেখা যায়নি", "Could not write it")) + L.t("। রেকর্ডিং ইতিহাসে রাখা হয়েছে", ". The recording is saved in History"),
+                        audio, speakMs)
+                    texts.isEmpty() -> cb.onFailed(L.t("কোনো কথা শোনা যায়নি। মাইকের কাছে একটু জোরে বলুন", "No speech heard. Speak a little louder, closer to the mic"), null, speakMs)
+                    text.isBlank() -> cb.onFailed(L.t("কোনো কথা বোঝা যায়নি", "Could not understand any speech"), null, speakMs)
+                    else -> cb.onFinal(text, speakMs)
+                }
+            }
+            pool.shutdown()
+        }, "voxa-finish").apply { priority = Thread.MAX_PRIORITY }.start()
+    }
+
+    fun cancel() {
+        cancelled = true
+        running = false
+        thread?.join(500)
+        stopMic()
+        pool.shutdownNow()
+    }
+
+    private fun stopMic() {
+        record?.let {
+            try { it.stop() } catch (_: Exception) {}
+            it.release()
+        }
+        record = null
+        level = 0f
+    }
+
+    /** Tracks requests in the last minute so piece size can adapt to the free-tier limit. */
+    private object RateBudget {
+        private const val PER_MINUTE = 10
+        private val times = ArrayDeque<Long>()
+        @Synchronized fun record() { times.addLast(System.currentTimeMillis()) }
+        @Synchronized private fun used(): Int {
+            val cut = System.currentTimeMillis() - 60_000
+            while (times.isNotEmpty() && times.first() < cut) times.removeFirst()
+            return times.size
+        }
+        fun left() = PER_MINUTE - used()
+        /** Small pieces while there is room, bigger ones when close to the limit. */
+        fun minPieceMs(): Long = when (used()) {
+            in 0..3 -> 3_500L
+            in 4..6 -> 6_000L
+            else -> 10_000L
+        }
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 16000
+        private const val MAX_PIECE_MS = 16_000L
+        private const val PAUSE_MS = 500L
+        private const val SPEC_PAUSE_MS = 400L
+        private const val POLISH_WAIT_MS = 1_500L
+        private const val MAX_TOTAL_MS = 10 * 60 * 1000L
+        private const val KEEP_BEFORE = 3
+        private const val KEEP_AFTER = 4
+
+        fun joined(list: List<String?>): String {
+            val sb = StringBuilder()
+            for (p in list) {
+                val t = p?.trim().orEmpty()
+                if (t.isEmpty()) continue
+                if (sb.isNotEmpty() && t.first() !in ".,?!।;:)" && !sb.last().isWhitespace()) sb.append(' ')
+                sb.append(t)
+            }
+            return sb.toString()
+        }
+
+        fun wordCount(text: String) = text.split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+    }
+}
+
+object Wav {
+    fun wrap(pcm: ByteArray, rate: Int): ByteArray {
+        val b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()); b.putInt(36 + pcm.size)
+        b.put("WAVE".toByteArray())
+        b.put("fmt ".toByteArray()); b.putInt(16)
+        b.putShort(1); b.putShort(1)
+        b.putInt(rate); b.putInt(rate * 2)
+        b.putShort(2); b.putShort(16)
+        b.put("data".toByteArray()); b.putInt(pcm.size)
+        return b.array() + pcm
+    }
+}

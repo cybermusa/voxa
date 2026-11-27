@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voxa</string>
+    <string name="service_label">Voxa অটো-পেস্ট (ঐচ্ছিক)</string>
+    <string name="service_description">ঐচ্ছিক। চালু থাকলে Voxa আপনার বলা লেখা সরাসরি টাইপিং বক্সে বসিয়ে দেয়, আর শুধু কিবোর্ড খুললে মাইক দেখায়। বন্ধ থাকলেও Voxa চলবে, তখন লেখা কপি হবে আর আপনি এক চাপে পেস্ট করবেন।</string>
+</resources>

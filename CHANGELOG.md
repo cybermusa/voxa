@@ -1,0 +1,36 @@
+# Changelog
+
+## 5.5
+- Text appears almost instantly after ✓: speech is sent while you pause, and reused if you stop there
+- Piece size adapts to the free Gemini limit, so requests are never throttled
+- Punctuation pass uses a faster model and never waits more than 1.5 seconds
+- In-app update screen powered by GitHub Releases
+
+## 5.4
+- Forced updates from GitHub Releases
+- Signing key moved out of the source code
+
+## 5.3
+- Stats reset every 30 days
+
+## 5.2
+- The whole app in Bangla or English, chosen on first launch
+
+## 5.1
+- Default model `gemini-3.6-flash`, with free models checked in the background
+- New appearance defaults and help for "Allow restricted settings"
+
+## 5.0
+- New design: Home, History and Settings with pages
+- Automatic free Gemini model selection
+- Compressed uploads, silence trimming, parallel pieces, connection warm-up
+- History with offline recordings that can be sent again
+- Punctuation pass across pieces
+
+## 4.x
+- Floating mic without Accessibility, with ✕ and ✓
+- Auto-hide into the screen edge with a small tab
+- Three output languages: Bangla + English, Bangla, English
+
+## 1.0 – 3.0
+- First versions: Accessibility bubble, then a voice keyboard experiment

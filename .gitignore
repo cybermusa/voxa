@@ -1,0 +1,12 @@
+# Build output
+.gradle/
+build/
+app/build/
+local.properties
+*.log
+
+# Signing key: NEVER commit these
+*.jks
+*.keystore
+keystore.properties
+.kotlin/
