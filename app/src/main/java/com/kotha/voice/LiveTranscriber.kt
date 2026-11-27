@@ -18,7 +18,13 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Records the mic and turns speech into text with as little waiting after ✓ as possible:
+ * Records the mic and turns speech into text with as little waiting after ✓ as possible.
+ *
+ * Streaming (default): the audio is sent over a live connection while you speak and the text builds up
+ * in the background, so after ✓ only the last fraction of a second is left. If streaming is not
+ * available or breaks, everything falls back to the normal way below, using the full recording.
+ *
+ * Normal way:
  *
  *  1. Pieces: in fast mode the audio is cut at natural pauses and each piece is written in the
  *     background while you keep talking (up to 4 at once).
@@ -39,7 +45,9 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
     private val main = Handler(Looper.getMainLooper())
     private val pool: ExecutorService = Executors.newFixedThreadPool(4)
     private val client = GeminiClient(prefs)
-    private val live = prefs.liveMode
+    private val streaming = prefs.streamEnabled && prefs.apiKey.isNotBlank() && System.currentTimeMillis() >= prefs.streamBlockedUntil
+    private val stream: LiveStream? = if (streaming) LiveStream(prefs) else null
+    private val live = prefs.liveMode && !streaming
 
     private class Piece(val pcm: ByteArray, val future: Future<String?>)
     private val pieces = mutableListOf<Piece>()           // guarded by synchronized(pieces)
@@ -81,7 +89,10 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         try { r.startRecording() } catch (e: Exception) { r.release(); return false }
 
         // Open the connection now (TLS handshake) while the user is still talking.
-        pool.execute { client.warmUp() }
+        if (stream != null) {
+            stream.open()
+            if (prefs.languageMode != 0) pool.execute { client.warmUp() } // the language-mode text pass uses normal HTTPS
+        } else pool.execute { client.warmUp() }
 
         record = r
         running = true
@@ -107,7 +118,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
                 }
                 chunk.write(bytes.array(), 0, got * 2)
                 session.write(bytes.array(), 0, got * 2)
-                process(sqrt(sum / got), localPeak, got * 1000L / SAMPLE_RATE)
+                process(sqrt(sum / got), localPeak, got * 1000L / SAMPLE_RATE, if (stream != null) bytes.array().copyOf(got * 2) else null)
             }
         }, "voxa-mic")
         thread?.priority = Thread.MAX_PRIORITY
@@ -115,7 +126,31 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         return true
     }
 
-    private fun process(rms: Double, localPeak: Int, ms: Long) {
+    private val preroll = ArrayDeque<ByteArray>()
+    private var streamSending = false
+
+    /**
+     * Streaming: only talking (plus a little before and after) is sent. After a clear pause the server is told
+     * "that part is over", which makes it finish that text right away instead of waiting.
+     */
+    private fun streamFrame(s: LiveStream, frame: ByteArray, rms: Double) {
+        val talking = rms > max(220.0, noiseFloor * 2.0)
+        if (talking) {
+            if (!streamSending) {
+                while (preroll.isNotEmpty()) s.sendAudio(preroll.removeFirst(), false)
+                streamSending = true
+            }
+            s.sendAudio(frame, true)
+        } else if (streamSending) {
+            s.sendAudio(frame, false)
+            if (silenceRun >= STREAM_FLUSH_MS) { s.flush(); streamSending = false }
+        } else {
+            preroll.addLast(frame)
+            while (preroll.size > PREROLL_FRAMES) preroll.removeFirst()
+        }
+    }
+
+    private fun process(rms: Double, localPeak: Int, ms: Long, frame: ByteArray? = null) {
         peak = max(peak, localPeak)
         level = level * 0.55f + (localPeak / 11000f).coerceIn(0f, 1f) * 0.45f
         chunkMs += ms
@@ -133,6 +168,8 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             silenceRun += ms
             noiseFloor = noiseFloor * 0.96 + rms * 0.04
         }
+
+        if (stream != null && frame != null) { streamFrame(stream, frame, rms); if (totalMs >= MAX_TOTAL_MS) running = false; return }
 
         val budget = RateBudget.left()
         if (live) {
@@ -215,10 +252,12 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         val speakMs = totalMs
         if (peak < 150) {
             cancelled = true
+            stream?.close()
             pool.shutdownNow()
             cb.onFailed(L.t("মাইক থেকে কোনো শব্দ আসেনি। অন্য কোনো অ্যাপ মাইক ব্যবহার করছে কি?", "No sound from the mic. Is another app using it?"), null, speakMs)
             return
         }
+        if (stream != null) { finishStreaming(stream, speakMs); return }
         cut(minSpeechMs = 200, final = true)
         Thread({
             val list = synchronized(pieces) { pieces.toList() }
@@ -255,7 +294,46 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         }, "voxa-finish").apply { priority = Thread.MAX_PRIORITY }.start()
     }
 
+    /** Streaming finish: flush, take the text that is already there, only a fraction of a second is left. */
+    private fun finishStreaming(s: LiveStream, speakMs: Long) {
+        Thread({
+            var text = try { s.finish() } catch (_: Exception) { null }
+            val hadSpeech = speechMs >= 300
+            val streamError = s.failed
+            s.close()
+            if (cancelled) return@Thread
+            var failed = false
+            if (text.isNullOrBlank() && hadSpeech) {
+                // Streaming gave nothing: write the whole recording the normal way, so nothing is lost.
+                pool.execute { client.warmUp() }
+                val whole = if (session.size() > 0) session.toByteArray() else null
+                val r = if (whole != null) transcribeWithRetry(whole, "", false) else null
+                if (r == null) failed = true else text = r
+            }
+            if (cancelled) return@Thread
+            var out = text.orEmpty()
+            // Bangla-only / English-only: a quick text pass, only when the text is not already in the right script.
+            if (!failed && out.isNotBlank() && client.needsConversion(out)) out = client.convert(out)
+            val err = lastError
+            val audio = if (failed) session.toByteArray() else null
+            main.post {
+                if (cancelled) return@post
+                when {
+                    failed -> cb.onFailed(
+                        if (err?.code == -1) L.t("নেট দুর্বল। রেকর্ডিং ইতিহাসে রাখা হয়েছে, পরে আবার পাঠান", "Weak internet. The recording is saved in History, send it again later")
+                        else (err?.userMessage ?: streamError ?: L.t("লেখা যায়নি", "Could not write it")).take(120) + L.t("। রেকর্ডিং ইতিহাসে রাখা হয়েছে", ". The recording is saved in History"),
+                        audio, speakMs)
+                    out.isBlank() && !hadSpeech -> cb.onFailed(L.t("কোনো কথা শোনা যায়নি। মাইকের কাছে একটু জোরে বলুন", "No speech heard. Speak a little louder, closer to the mic"), null, speakMs)
+                    out.isBlank() -> cb.onFailed(L.t("কোনো কথা বোঝা যায়নি", "Could not understand any speech"), null, speakMs)
+                    else -> cb.onFinal(out, speakMs)
+                }
+            }
+            pool.shutdown()
+        }, "voxa-finish").apply { priority = Thread.MAX_PRIORITY }.start()
+    }
+
     fun cancel() {
+        stream?.close()
         cancelled = true
         running = false
         thread?.join(500)
@@ -296,6 +374,8 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         private const val MAX_PIECE_MS = 16_000L
         private const val PAUSE_MS = 500L
         private const val SPEC_PAUSE_MS = 400L
+        private const val STREAM_FLUSH_MS = 900L
+        private const val PREROLL_FRAMES = 4
         private const val POLISH_WAIT_MS = 1_500L
         private const val MAX_TOTAL_MS = 10 * 60 * 1000L
         private const val KEEP_BEFORE = 3

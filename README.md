@@ -29,7 +29,7 @@ It works on top of the keyboard you already use. Nothing to replace, nothing to 
 |---|---|
 | **Floating mic** | A small mic that sits on the edge of your screen, over any app. When you are not using it, it tucks itself into the edge and leaves only a faint tab. |
 | **Built for Banglish** | Bangla stays in Bangla script, English words stay in English: *"আজকে meeting টা cancel হয়েছে"*. Or choose Bangla only, or English only, with automatic translation. |
-| **Fast by design** | Your speech is written while you pause, so after ✓ the text is usually ready almost at once. Audio is compressed and silence is trimmed before upload. |
+| **Live streaming** | Your voice streams to Gemini's live transcription while you speak, so the text builds up in the background and is ready the moment you press ✓. If streaming is ever unavailable, Voxa switches to the standard method on its own. |
 | **Clean writing** | Fillers like *um* and *uh* are removed, self-corrections are respected, and punctuation is fixed in a final pass. |
 | **Free to run** | Uses your own free Gemini API key. Voxa finds a free model by itself, checks it every day, and switches automatically if one stops working. |
 | **Never loses a word** | If the internet drops, the recording is kept in History so you can send it again later. |
@@ -122,7 +122,8 @@ Every installed copy older than the new tag will ask for the update the next tim
 |---|---|
 | `OverlayService.kt` | The floating mic, auto-hide, recording flow |
 | `BubbleView.kt` | Draws the mic, the ✕ ✓ pill and the edge tab |
-| `LiveTranscriber.kt` | Recording, pause detection, speculative requests, rate budget |
+| `LiveStream.kt` | Live WebSocket transcription (Gemini Live API), flush on pauses, fast finish |
+| `LiveTranscriber.kt` | Recording, speech detection, streaming and the standard fallback |
 | `GeminiClient.kt` | Gemini API calls, prompts, AAC upload, punctuation pass |
 | `AacEncoder.kt` | Compresses audio before upload |
 | `ModelPicker.kt` | Finds a free Gemini model for the key |

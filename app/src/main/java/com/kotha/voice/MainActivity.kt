@@ -768,7 +768,9 @@ class MainActivity : Activity() {
 
     private fun openStyle() = pushPage(L.t("লেখার ধরন", "Writing style"), L.t("লেখা কীভাবে সাজানো হবে আর কত দ্রুত আসবে।", "How the text is tidied up and how fast it arrives.")) { c ->
         val card = ui.card(18, top = 18)
-        card.addView(ui.switchRow(L.t("গুছিয়ে লিখবে", "Tidy up"), L.t("উম, আ বাদ দেবে। বলতে বলতে নিজেকে শুধরে নিলে শুধু শেষেরটা রাখবে। বন্ধ করলে হুবহু লিখবে।", "Removes um and uh. If you correct yourself, only the correction is kept. Turn off for word-for-word text."), prefs.cleanMode, first = true) { prefs.cleanMode = it })
+        card.addView(ui.switchRow(L.t("তাৎক্ষণিক স্ট্রিমিং", "Instant streaming"), L.t("কথা বলার সঙ্গে সঙ্গেই সার্ভারে যায় আর লেখা পেছনে তৈরি হতে থাকে। ✓ দিলে প্রায় সঙ্গে সঙ্গে লেখা চলে আসে। কোনো কারণে না চললে নিজে থেকে আগের পদ্ধতিতে চলবে।", "Your voice goes to Gemini while you speak and the text builds up in the background, so it is ready almost the moment you press ✓. If it ever fails, Voxa switches to the normal way by itself."), prefs.streamEnabled, first = true) { prefs.streamEnabled = it; if (it) prefs.streamBlockedUntil = 0L })
+        card.addView(ui.divider().apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18) })
+        card.addView(ui.switchRow(L.t("গুছিয়ে লিখবে", "Tidy up"), L.t("উম, আ বাদ দেবে। বলতে বলতে নিজেকে শুধরে নিলে শুধু শেষেরটা রাখবে। বন্ধ করলে হুবহু লিখবে।", "Removes um and uh. If you correct yourself, only the correction is kept. Turn off for word-for-word text."), prefs.cleanMode) { prefs.cleanMode = it })
         card.addView(ui.divider().apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18) })
         card.addView(ui.switchRow(L.t("দ্রুত মোড", "Fast mode"), L.t("বলার সময়ই পেছনে লেখা তৈরি হতে থাকে। ✓ দিলে শুধু শেষটুকু বাকি থাকে, তারপর দাড়ি-কমা এক নজরে ঠিক করে দেয়।", "Text is written in the background while you speak. After ✓ only the last bit is left, then punctuation is fixed in one quick pass."), prefs.liveMode) { prefs.liveMode = it })
         c.addView(card)
@@ -959,6 +961,14 @@ class MainActivity : Activity() {
         val card = ui.card(18, top = 16)
         card.addView(ui.tv(L.t("বাংলায় বলুন, লেখা হয়ে যাক। Voxa আপনার কথা Google Gemini দিয়ে লেখায় রূপান্তর করে। আপনার key আর ইতিহাস শুধু এই ফোনেই থাকে, কোনো মাঝের সার্ভার নেই।", "Speak, and it is written. Voxa turns your speech into text with Google Gemini. Your key and history stay only on this phone; there is no server in between."), 14.5f, C.TEXT))
         c.addView(card)
+        if (prefs.streamLog.isNotBlank()) {
+            val dbg = ui.secondary(L.t("স্ট্রিমিং লগ কপি করুন", "Copy streaming log")) {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Voxa log", "Voxa ${versionName()}\n" + prefs.streamLog))
+                Toast.makeText(this, L.t("কপি হয়েছে", "Copied"), Toast.LENGTH_SHORT).show()
+            }
+            c.addView(dbg)
+        }
     }
 
     private fun chat(s: String, left: Boolean) = ui.tv(s, 13f, if (left) C.TEXT else Color.WHITE).apply {

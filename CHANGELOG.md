@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.6
+- Live streaming: your voice is sent to Gemini while you speak (Live API, `gemini-3.5-transcribe-live`), so the text is ready almost the moment you press ✓
+- Only speech is streamed, and a pause tells the server to finish that part right away
+- Bangla-only and English-only modes run a quick text pass, and only when the text needs it
+- Automatic fallback to the standard method if streaming is unavailable, with a switch in Settings → Writing style
+
 ## 5.5
 - Text appears almost instantly after ✓: speech is sent while you pause, and reused if you stop there
 - Piece size adapts to the free Gemini limit, so requests are never throttled

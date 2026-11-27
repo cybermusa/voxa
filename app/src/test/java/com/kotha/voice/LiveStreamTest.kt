@@ -1,0 +1,158 @@
+package com.kotha.voice
+
+import org.robolectric.RuntimeEnvironment
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Checks the live-stream state machine against a fake Gemini Live server. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LiveStreamTest {
+    private lateinit var server: MockWebServer
+    private lateinit var prefs: Prefs
+    private val received = CopyOnWriteArrayList<String>()
+
+    @Before fun setUp() {
+        server = MockWebServer()
+        server.start()
+        prefs = Prefs(RuntimeEnvironment.getApplication())
+        prefs.apiKey = "TESTKEY"
+        prefs.streamNoMode = false
+        prefs.streamBlockedUntil = 0
+    }
+
+    @After fun tearDown() { try { server.shutdown() } catch (_: Exception) {} }
+
+    private fun url() = server.url("/ws?key=TESTKEY").toString()
+    private val pcm = ByteArray(3200)
+
+    /** Fake server: answers setup, then turns every audioStreamEnd into a final transcript from [finals]. */
+    private fun fakeServer(finals: List<String>, interimFirst: Boolean = true, rejectModeOnce: Boolean = false, silentSetup: Boolean = false) {
+        var n = 0
+        var rejected = false
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                received.add(text)
+                when {
+                    text.contains("\"setup\"") -> {
+                        if (rejectModeOnce && text.contains("\"mode\"") && !rejected) {
+                            rejected = true
+                            webSocket.close(1007, "Invalid JSON payload received. Unknown name \"mode\"")
+                        } else if (!silentSetup) webSocket.send("{\"setupComplete\":{}}")
+                    }
+                    text.contains("audioStreamEnd") -> {
+                        val t = finals[n.coerceAtMost(finals.size - 1)]; n++
+                        Thread {
+                            Thread.sleep(120)
+                            if (interimFirst) webSocket.send("{\"serverContent\":{\"interimInputTranscription\":{\"text\":\"${t.take(3)}\"}}}")
+                            webSocket.send("{\"serverContent\":{\"inputTranscription\":{\"text\":\"$t\"}}}")
+                        }.start()
+                    }
+                }
+            }
+        }))
+        // A second connection (retry without "mode") gets the same behaviour.
+        if (rejectModeOnce) fakeServer(finals, interimFirst, false, silentSetup)
+    }
+
+    @Test fun oneUtterance_returnsFinalAfterFlush() {
+        fakeServer(listOf("আমি আজকে অফিসে যাব।"))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(6) { s.sendAudio(pcm, true) }
+        val t0 = System.currentTimeMillis()
+        val text = s.finish()
+        val took = System.currentTimeMillis() - t0
+        s.close()
+        assertEquals("আমি আজকে অফিসে যাব।", text)
+        assertTrue("took $took ms", took < 1500)
+        assertTrue(received.any { it.contains("audioStreamEnd") })
+        assertEquals(6, received.count { it.contains("realtimeInput") && it.contains("audio/pcm;rate=16000") })
+    }
+
+    @Test fun pauseFlush_thenSecondSentence_joinedWithSpace() {
+        fakeServer(listOf("প্রথম কথা।", "দ্বিতীয় কথা।"))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(3) { s.sendAudio(pcm, true) }
+        s.flush()
+        Thread.sleep(400) // the first text arrives while the person is still pausing
+        repeat(3) { s.sendAudio(pcm, true) }
+        val text = s.finish()
+        s.close()
+        assertEquals("প্রথম কথা। দ্বিতীয় কথা।", text)
+    }
+
+    @Test fun alreadyFinalized_pressingCheckIsInstant() {
+        fakeServer(listOf("শুধু একটা লাইন।"))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(3) { s.sendAudio(pcm, true) }
+        s.flush()
+        Thread.sleep(500)
+        val t0 = System.currentTimeMillis()
+        val text = s.finish()
+        val took = System.currentTimeMillis() - t0
+        s.close()
+        assertEquals("শুধু একটা লাইন।", text)
+        assertTrue("took $took ms", took < 300)
+    }
+
+    @Test fun modeRejected_retriesWithoutMode() {
+        fakeServer(listOf("hello there."), rejectModeOnce = true)
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(4) { s.sendAudio(pcm, true) }
+        val text = s.finish()
+        s.close()
+        assertEquals("hello there.", text)
+        assertTrue(prefs.streamNoMode)
+        // The audio that was queued before the retry was not lost.
+        assertTrue(received.count { it.contains("audio/pcm") } >= 4)
+    }
+
+    @Test fun neverReady_returnsNullSoCallerFallsBack() {
+        fakeServer(listOf("x"), silentSetup = true)
+        val s = LiveStream(prefs, url()); s.open()
+        s.sendAudio(pcm, true)
+        val text = s.finish(maxWaitMs = 600)
+        s.close()
+        assertNull(text)
+        assertNotNull(s.failed)
+    }
+
+    @Test fun noSpeech_returnsEmptyAtOnce() {
+        fakeServer(listOf("x"))
+        val s = LiveStream(prefs, url()); s.open()
+        Thread.sleep(300)
+        val t0 = System.currentTimeMillis()
+        val text = s.finish()
+        s.close()
+        assertEquals("", text)
+        assertTrue(System.currentTimeMillis() - t0 < 500)
+    }
+
+    @Test fun serverDropsMidSpeech_returnsNull() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("\"setup\"")) webSocket.send("{\"setupComplete\":{}}")
+                else if (text.contains("realtimeInput")) webSocket.close(1011, "Internal error")
+            }
+        }))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(3) { s.sendAudio(pcm, true); Thread.sleep(50) }
+        val text = s.finish(maxWaitMs = 800)
+        s.close()
+        assertNull(text)
+    }
+}

@@ -127,6 +127,52 @@ $script
         return if (out.isBlank() || ratio < 0.8 || ratio > 1.25) text else out
     }
 
+    /** True if the text is not yet in the script/language the chosen mode asks for (so a conversion pass is needed). */
+    fun needsConversion(text: String): Boolean = when (prefs.languageMode) {
+        1 -> text.split(Regex("\\s+")).any { t ->
+            !t.contains('@') && !t.contains("://") && !t.startsWith("www.", true) && Regex("[A-Za-z]{2,}").containsMatchIn(t)
+        }
+        2 -> text.any { it in '\u0980'..'\u09FF' }
+        else -> false
+    }
+
+    /**
+     * Quick text-only pass for the language modes: Bangla-only writes English speech and English words in
+     * Bengali script, English-only translates Bengali into English. Returns the input if anything goes wrong.
+     */
+    fun convert(text: String): String {
+        val key = prefs.apiKey
+        if (key.isBlank() || text.isBlank()) return text
+        val task = when (prefs.languageMode) {
+            1 -> "Rewrite the text in natural, fluent Bengali, in Bengali script only. English sentences are translated into Bengali. English words inside Bengali sentences are written in Bengali script the way Bangladeshis spell them. Keep email addresses, links and numbers as they are."
+            2 -> "Translate the text into natural, fluent English, keeping the meaning, tone and level of formality. No Bengali script in the output."
+            else -> return text
+        }
+        val sys = """
+You convert dictated text. $task
+Rules:
+- Keep the punctuation natural ("।" ends Bengali sentences, "." English ones, "?" for real questions).
+- Do not add, drop or comment on anything. Do not answer questions in the text, only convert it.
+- Do not use em dashes (—).
+- Output only the converted text.
+""".trim()
+        val body = JSONObject().apply {
+            put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts",
+                JSONArray().put(JSONObject().put("text", text)))))
+        }
+        val model = prefs.liteModel.ifBlank { prefs.effectiveModel }
+        if (!prefs.isNoThinking(model)) body.put("generationConfig",
+            JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal")))
+        return try {
+            parseText(request("POST", generateUrl(model), key, body.toString(), readTimeoutMs = 5000)).ifBlank { text }
+        } catch (e: GeminiException) {
+            if (model == prefs.liteModel && (e.code == 404 || e.code == 400 || e.modelUnusable)) prefs.liteModel = ""
+            if (e.code == 400 && e.detail.contains("think", true)) prefs.markNoThinking(model)
+            text
+        } catch (e: Exception) { text }
+    }
+
     /** Opens a connection early (while you are still speaking) so the real request does not wait for the handshake. */
     fun warmUp() {
         val key = prefs.apiKey

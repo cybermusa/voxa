@@ -13,8 +13,8 @@ android {
         applicationId = "com.kotha.voice"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "5.5"
+        versionCode = 13
+        versionName = "5.6"
     }
 
     // The signing key is NOT in the repository. Put keystore.properties + the .jks file next to this project
@@ -54,6 +54,8 @@ kotlin {
 android.testOptions.unitTests.isIncludeAndroidResources = true
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }

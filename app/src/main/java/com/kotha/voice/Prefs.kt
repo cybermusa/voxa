@@ -75,6 +75,26 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("live_mode", true)
         set(v) = sp.edit().putBoolean("live_mode", v).apply()
 
+    /** Live streaming: audio goes to Gemini while you speak, so the text is ready the moment you press ✓. */
+    var streamEnabled: Boolean
+        get() = sp.getBoolean("stream_enabled", true)
+        set(v) = sp.edit().putBoolean("stream_enabled", v).apply()
+
+    /** If streaming was refused (model/quota), skip it until this time and use the normal way. */
+    var streamBlockedUntil: Long
+        get() = sp.getLong("stream_blocked_until", 0L)
+        set(v) = sp.edit().putLong("stream_blocked_until", v).apply()
+
+    /** The server did not accept the optional "mode" setting once, so leave it out. */
+    var streamNoMode: Boolean
+        get() = sp.getBoolean("stream_no_mode", false)
+        set(v) = sp.edit().putBoolean("stream_no_mode", v).apply()
+
+    /** Short log of the last streaming session, for troubleshooting. */
+    var streamLog: String
+        get() = sp.getString("stream_log", "") ?: ""
+        set(v) = sp.edit().putString("stream_log", v).apply()
+
     /** Start recording as soon as the Voxa keyboard opens. */
     var autoStart: Boolean
         get() = sp.getBoolean("auto_start", true)
