@@ -1,10 +1,16 @@
 name: Publish release
 
-# Push a tag like v5.6 and this publishes a GitHub Release with dist/Voxa.apk
-# and dist/RELEASE_NOTES.md. Installed copies of Voxa pick it up on next launch.
+# Whenever dist/Voxa.apk changes on main, this publishes a GitHub Release named after
+# versionName in app/build.gradle.kts (tag v<versionName>), with the APK and dist/RELEASE_NOTES.md.
+# Installed copies of Voxa older than that version ask for the update on next launch.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths:
+      - 'dist/Voxa.apk'
+      - 'dist/RELEASE_NOTES.md'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,16 +21,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the APK version matches the tag
+      - name: Read version
         run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          test -n "$VERSION" || { echo "versionName not found"; exit 1; }
           test -f dist/Voxa.apk || { echo "dist/Voxa.apk is missing"; exit 1; }
-          echo "Publishing ${GITHUB_REF_NAME}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Publish
+      - name: Publish v${{ env.VERSION }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Voxa.apk \
-            --title "Voxa ${GITHUB_REF_NAME#v}" \
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "Release v$VERSION already exists, nothing to do."
+            exit 0
+          fi
+          gh release create "v$VERSION" dist/Voxa.apk \
+            --target "$GITHUB_SHA" \
+            --title "Voxa $VERSION" \
             --notes-file dist/RELEASE_NOTES.md \
             --latest
