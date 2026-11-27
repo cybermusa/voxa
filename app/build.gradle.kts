@@ -13,8 +13,8 @@ android {
         applicationId = "com.kotha.voice"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "5.6"
+        versionCode = 14
+        versionName = "5.7"
     }
 
     // The signing key is NOT in the repository. Put keystore.properties + the .jks file next to this project

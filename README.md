@@ -29,9 +29,9 @@ It works on top of the keyboard you already use. Nothing to replace, nothing to 
 |---|---|
 | **Floating mic** | A small mic that sits on the edge of your screen, over any app. When you are not using it, it tucks itself into the edge and leaves only a faint tab. |
 | **Built for Banglish** | Bangla stays in Bangla script, English words stay in English: *"আজকে meeting টা cancel হয়েছে"*. Or choose Bangla only, or English only, with automatic translation. |
-| **Live streaming** | Your voice streams to Gemini's live transcription while you speak, so the text builds up in the background and is ready the moment you press ✓. If streaming is ever unavailable, Voxa switches to the standard method on its own. |
+| **Live streaming (optional)** | Turn on *Instant streaming* in Settings and your voice streams to Gemini's live transcription while you speak, so the text builds up in the background and is ready the moment you press ✓. If streaming is ever unavailable, Voxa switches to the standard method on its own. |
 | **Clean writing** | Fillers like *um* and *uh* are removed, self-corrections are respected, and punctuation is fixed in a final pass. |
-| **Free to run** | Uses your own free Gemini API key. Voxa finds a free model by itself, checks it every day, and switches automatically if one stops working. |
+| **Free to run** | Uses your own free Gemini API key with `gemini-3.5-flash-lite` by default. Optionally let Voxa pick a free model by itself, check it every day, and switch if one stops working. |
 | **Never loses a word** | If the internet drops, the recording is kept in History so you can send it again later. |
 | **Private** | Your key, your history and your settings stay on your phone. There is no Voxa server in between. |
 | **Bangla or English app** | The whole app is available in Bangla and in English. |

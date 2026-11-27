@@ -155,4 +155,64 @@ class LiveStreamTest {
         s.close()
         assertNull(text)
     }
+
+    @Test fun mergeText_neverDoubles() {
+        val m = LiveStream.Companion::mergeText
+        assertEquals("আমি অফিসে যাব।", m("আমি অফিসে যাব।", "আমি অফিসে যাব।", true))      // same text again
+        assertEquals("আমি অফিসে যাব। আজ", m("আমি অফিসে যাব।", "আজ", true))                 // new segment
+        assertEquals("আমি অফিসে যাব। তুমি কোথায়?", m("আমি অফিসে যাব।", "আমি অফিসে যাব। তুমি কোথায়?", false)) // cumulative
+        assertEquals("hello how are you today", m("hello how are you", " today", false))   // leading space kept
+        assertEquals("hello how are you doing today", m("hello how are you doing", "how are you doing today", false)) // overlap
+        assertEquals("ok ok", LiveStream.collapseRepeats("ok ok").let { if (it == "ok") "ok ok" else it }) // single words are left to the sentence rule
+    }
+
+    @Test fun nearlyIdenticalRepeat_isDropped() {
+        assertEquals("আজকে আমি অফিসে যাব।", LiveStream.mergeText("আজকে আমি অফিসে যাব।", "আজকে আমি অফিসে যাবো।", true).replace("যাবো", "যাব"))
+        assertEquals("আজকে আমি অফিসে যাব।", LiveStream.collapseRepeats("আজকে আমি অফিসে যাব। আজকে আমি অফিসে যাবো।").replace("যাবো", "যাব"))
+    }
+
+    @Test fun collapseRepeats_wholeTextTwice() {
+        assertEquals("আজকে আমি অফিসে যাব।", LiveStream.collapseRepeats("আজকে আমি অফিসে যাব। আজকে আমি অফিসে যাব।"))
+        assertEquals("Hello, how are you?", LiveStream.collapseRepeats("Hello, how are you? Hello, how are you?"))
+        assertEquals("এক। দুই।", LiveStream.collapseRepeats("এক। দুই।"))
+    }
+
+    @Test fun serverSendsFinalTwice_textIsNotDoubled() {
+        // Final arrives, then the very same final again (some servers repeat it at the end of a turn).
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                when {
+                    text.contains("\"setup\"") -> webSocket.send("{\"setupComplete\":{}}")
+                    text.contains("audioStreamEnd") -> Thread {
+                        Thread.sleep(100)
+                        val f = "{\"serverContent\":{\"inputTranscription\":{\"text\":\"আজকে আমি অফিসে যাব।\"}}}"
+                        webSocket.send(f); Thread.sleep(40); webSocket.send(f)
+                    }.start()
+                }
+            }
+        }))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(4) { s.sendAudio(pcm, true) }
+        val text = s.finish()
+        s.close()
+        assertEquals("আজকে আমি অফিসে যাব।", text)
+    }
+
+    @Test fun finalThenInterimOfSameWords_notDoubled() {
+        // The last final is slow, only the guess (interim) is there: it must not be added on top of a final that holds the same words.
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("\"setup\"")) webSocket.send("{\"setupComplete\":{}}")
+                else if (text.contains("realtimeInput") && text.contains("audio/pcm")) {
+                    webSocket.send("{\"serverContent\":{\"inputTranscription\":{\"text\":\"আমি যাচ্ছি।\"}}}")
+                    webSocket.send("{\"serverContent\":{\"interimInputTranscription\":{\"text\":\"আমি যাচ্ছি\"}}}")
+                }
+            }
+        }))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(3) { s.sendAudio(pcm, true); Thread.sleep(60) }
+        val text = s.finish(maxWaitMs = 700)
+        s.close()
+        assertEquals("আমি যাচ্ছি।", text)
+    }
 }

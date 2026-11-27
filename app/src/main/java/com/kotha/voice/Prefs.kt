@@ -77,7 +77,7 @@ class Prefs(context: Context) {
 
     /** Live streaming: audio goes to Gemini while you speak, so the text is ready the moment you press ✓. */
     var streamEnabled: Boolean
-        get() = sp.getBoolean("stream_enabled", true)
+        get() = sp.getBoolean("stream_enabled", false)
         set(v) = sp.edit().putBoolean("stream_enabled", v).apply()
 
     /** If streaming was refused (model/quota), skip it until this time and use the normal way. */
@@ -120,9 +120,9 @@ class Prefs(context: Context) {
         get() = sp.getInt("peek_alpha", 25)
         set(v) = sp.edit().putInt("peek_alpha", v.coerceIn(15, 80)).apply()
 
-    /** Let Voxa pick a free-tier model by itself (recommended). */
+    /** Let Voxa pick a free-tier model by itself. Off by default: the fixed default model is used. */
     var autoModelEnabled: Boolean
-        get() = sp.getBoolean("auto_model", true)
+        get() = sp.getBoolean("auto_model", false)
         set(v) = sp.edit().putBoolean("auto_model", v).apply()
 
     /** The model found by the automatic check. */
@@ -189,6 +189,6 @@ class Prefs(context: Context) {
 
     companion object {
         private const val STATS_PERIOD_MS = 30L * 24 * 60 * 60 * 1000
-        const val DEFAULT_MODEL = "gemini-3.6-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
     }
 }

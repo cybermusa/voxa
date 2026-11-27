@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.7
+- Instant streaming never writes the same text twice, even if the server repeats a result
+- New defaults: model `gemini-3.5-flash-lite`, automatic model choice off, Instant streaming off (all can be turned on in Settings)
+
 ## 5.6
 - Live streaming: your voice is sent to Gemini while you speak (Live API, `gemini-3.5-transcribe-live`), so the text is ready almost the moment you press ✓
 - Only speech is streamed, and a pause tells the server to finish that part right away

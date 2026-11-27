@@ -124,15 +124,12 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
                 }
                 try { lock.wait(minOf(50L, (deadline - now).coerceAtLeast(1L))) } catch (_: InterruptedException) { return null }
             }
-            val out = StringBuilder(finals)
-            if (needFinal && interim.isNotBlank()) {
-                // The last final did not arrive in time: use the newest guess instead of losing the words.
-                val g = interim.trim()
-                if (out.isNotBlank() && g.startsWith(out.toString().trim())) { out.setLength(0); out.append(g) }
-                else { if (out.isNotEmpty() && !out.last().isWhitespace()) out.append(' '); out.append(g) }
-            }
+            var out = finals.toString()
+            // The last final did not arrive in time: use the newest guess instead of losing the words.
+            if (needFinal && interim.isNotBlank()) out = mergeText(out, interim, true)
+            out = collapseRepeats(out).trim()
             note("done in ${now() - begin} ms, ${out.length} chars, final=${!needFinal}")
-            return out.toString().trim()
+            return out
         }
     }
 
@@ -188,10 +185,9 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     }
 
     private fun appendFinal(s: String) {
-        if (finals.isEmpty()) { finals.append(s.trimStart()); segStart = false; return }
-        val prev = finals.last()
-        if (!prev.isWhitespace() && !s.first().isWhitespace() && (segStart || prev in ".,?!।;:")) finals.append(' ')
-        finals.append(s)
+        val merged = mergeText(finals.toString(), s, segStart)
+        finals.setLength(0)
+        finals.append(merged)
         segStart = false
     }
 
@@ -269,6 +265,68 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     }
 
     companion object {
+        /** Letters and digits only, lower case: used to compare texts that differ only in spaces or punctuation. */
+        private fun norm(t: String) = buildString { for (c in t) if (c.isLetterOrDigit()) append(c.lowercaseChar()) }
+
+        /**
+         * Adds [add] to [cur] without ever doubling words. Handles a text that arrives twice, a text that
+         * already contains everything before it, and a text that starts with the end of the previous one.
+         */
+        fun mergeText(cur: String, add: String, newSegment: Boolean): String {
+            val a = add.trim()
+            if (a.isEmpty()) return cur
+            val c = cur.trimEnd()
+            if (c.isEmpty()) return a
+            val nc = norm(c)
+            val na = norm(a)
+            if (na.isEmpty()) return cur
+            if (nc.endsWith(na)) return cur                 // same text again
+            if (na.startsWith(nc) || na.contains(nc) && na.length > nc.length) return a // it already includes what we had
+            // Nearly the same words as the end of what we have (spelling or punctuation differs slightly): a repeat.
+            val tokA = a.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
+            val tokC = c.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
+            if (tokA.size >= 3 && tokC.size >= tokA.size && similar(tokC.takeLast(tokA.size), tokA)) return cur
+            var tail = a
+            val maxK = minOf(c.length, a.length)
+            for (k in maxK downTo 12) {                     // starts with the end of the previous text
+                if (c.endsWith(a.take(k))) { tail = a.drop(k).trimStart(); break }
+            }
+            if (tail.isEmpty()) return cur
+            val sep = if (tail !== a || add.first().isWhitespace() || newSegment || c.last() in ".,?!।;:") " " else ""
+            return c + sep + tail
+        }
+
+        /** True if the two word lists are almost the same (at least 80% of the words match in place). */
+        private fun similar(x: List<String>, y: List<String>): Boolean {
+            if (x.size != y.size || x.isEmpty()) return false
+            var same = 0
+            for (i in x.indices) if (x[i] == y[i]) same++
+            return same.toDouble() / x.size >= 0.8
+        }
+
+        /** If the whole text (or a sentence) came out twice in a row, keep one. */
+        fun collapseRepeats(text: String): String {
+            val t = text.trim()
+            if (t.isEmpty()) return t
+            // Whole text repeated: "A A" -> "A"
+            val words = t.split(Regex("\\s+"))
+            if (words.size >= 2 && words.size % 2 == 0) {
+                val half = words.size / 2
+                val first = words.subList(0, half).joinToString("")
+                val second = words.subList(half, words.size).joinToString("")
+                if (norm(first) == norm(second) && norm(first).isNotEmpty()) return words.subList(0, half).joinToString(" ")
+                val tx = words.subList(0, half).map { norm(it) }.filter { it.isNotEmpty() }
+                val ty = words.subList(half, words.size).map { norm(it) }.filter { it.isNotEmpty() }
+                if (tx.size >= 3 && similar(tx, ty)) return words.subList(0, half).joinToString(" ")
+            }
+            // The same sentence twice in a row
+            val parts = Regex("[^.?!।]+[.?!।]*\\s*").findAll(t).map { it.value.trim() }.filter { it.isNotEmpty() }.toList()
+            if (parts.size < 2) return t
+            val kept = ArrayList<String>()
+            for (p in parts) if (kept.isEmpty() || norm(kept.last()) != norm(p)) kept.add(p)
+            return kept.joinToString(" ")
+        }
+
         const val MODEL = "gemini-3.5-transcribe-live"
         const val ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val QUIET_MS = 220L
