@@ -107,10 +107,10 @@ Without `keystore.properties` the release build is unsigned. Updates must always
 <summary><b>Publishing a new version</b></summary>
 
 1. In `app/build.gradle.kts`, raise `versionCode` and `versionName` (for example `5.6`).
-2. Build the signed release APK.
-3. Create a GitHub release with the tag **`v5.6`** (the version name with a `v`).
-4. Attach the APK named exactly **`Voxa.apk`**.
-5. Write one change per line in the description; the app shows these lines on its update screen.
+2. Build the signed release APK and copy it to **`dist/Voxa.apk`**.
+3. Write the changes in **`dist/RELEASE_NOTES.md`**, one per line; the app shows them on its update screen.
+4. Commit, then push a tag with the version name: `git tag v5.6 && git push origin main v5.6`.
+5. The **Publish release** workflow creates the GitHub release with `Voxa.apk` attached.
 
 Every installed copy older than the new tag will ask for the update the next time it opens.
 </details>
@@ -128,6 +128,7 @@ Every installed copy older than the new tag will ask for the update the next tim
 | `ModelPicker.kt` | Finds a free Gemini model for the key |
 | `Updater.kt` | Checks GitHub Releases and enforces updates |
 | `MainActivity.kt`, `Ui.kt` | The app screens and design system |
+| `dist/` | The released APK and its release notes |
 | `History.kt`, `Prefs.kt`, `Lang.kt` | History, settings, app language |
 </details>
 

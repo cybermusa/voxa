@@ -1,0 +1,30 @@
+name: Publish release
+
+# Push a tag like v5.6 and this publishes a GitHub Release with dist/Voxa.apk
+# and dist/RELEASE_NOTES.md. Installed copies of Voxa pick it up on next launch.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the APK version matches the tag
+        run: |
+          test -f dist/Voxa.apk || { echo "dist/Voxa.apk is missing"; exit 1; }
+          echo "Publishing ${GITHUB_REF_NAME}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/Voxa.apk \
+            --title "Voxa ${GITHUB_REF_NAME#v}" \
+            --notes-file dist/RELEASE_NOTES.md \
+            --latest
