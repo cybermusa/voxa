@@ -1,5 +1,10 @@
 # Changelog
 
+## 5.8
+- Fixed repeated text with newer models (such as Gemini 3.8 Flash): earlier text is no longer sent along as context, so models cannot write it again
+- A repeat is now removed even when it is worded differently, in both the standard and the streaming mode
+- Better handling of Bengali vowel signs when comparing texts
+
 ## 5.7
 - Instant streaming never writes the same text twice, even if the server repeats a result
 - New defaults: model `gemini-3.5-flash-lite`, automatic model choice off, Instant streaming off (all can be turned on in Settings)

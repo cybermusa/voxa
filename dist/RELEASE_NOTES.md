@@ -1,6 +1,6 @@
 ## What's new
-- Fixed: with Instant streaming on, the same text could appear twice
-- New defaults: model gemini-3.5-flash-lite, automatic model choice off, Instant streaming off
-- All three can still be changed in Settings
+- Fixed: the same text appearing twice, especially with newer models such as Gemini 3.8 Flash
+- Repeats are removed even when the second copy is worded differently
+- Streaming log is more detailed, for troubleshooting
 
 **[Download Voxa.apk](https://github.com/cybermusa/voxa/releases/latest/download/Voxa.apk)** · Android 8.0 or newer · Your key, settings and history are kept when updating.

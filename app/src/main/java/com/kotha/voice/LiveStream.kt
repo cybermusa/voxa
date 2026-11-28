@@ -148,7 +148,7 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     private fun onMessage(raw: String) {
         val json = try { JSONObject(raw) } catch (_: Exception) { return }
         synchronized(lock) {
-            if (log.size < 40) note("← " + raw.take(220))
+            note("← " + raw.take(500))
             when {
                 json.has("setupComplete") -> {
                     ready = true
@@ -255,7 +255,7 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     }
 
     private fun note(s: String) {
-        if (log.size < 60) log.add("${now() - startedAt} ms  $s")
+        if (log.size < 120) log.add("${now() - startedAt} ms  $s")
     }
 
     private fun saveLog() {
@@ -266,7 +266,13 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
 
     companion object {
         /** Letters and digits only, lower case: used to compare texts that differ only in spaces or punctuation. */
-        private fun norm(t: String) = buildString { for (c in t) if (c.isLetterOrDigit()) append(c.lowercaseChar()) }
+        private fun norm(t: String) = buildString {
+            for (c in t) {
+                val type = Character.getType(c)
+                // Bengali vowel signs and the hasanta are "marks", not letters: they must stay, or different words look alike.
+                if (c.isLetterOrDigit() || type == Character.NON_SPACING_MARK.toInt() || type == Character.COMBINING_SPACING_MARK.toInt()) append(c.lowercaseChar())
+            }
+        }
 
         /**
          * Adds [add] to [cur] without ever doubling words. Handles a text that arrives twice, a text that
@@ -280,12 +286,17 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
             val nc = norm(c)
             val na = norm(a)
             if (na.isEmpty()) return cur
-            if (nc.endsWith(na)) return cur                 // same text again
-            if (na.startsWith(nc) || na.contains(nc) && na.length > nc.length) return a // it already includes what we had
+            if (na.length >= 8 && nc.endsWith(na)) return cur // same text again (short ones may be said twice on purpose)
+            if (na.length > nc.length && na.contains(nc)) return a // it already includes what we had
             // Nearly the same words as the end of what we have (spelling or punctuation differs slightly): a repeat.
             val tokA = a.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
             val tokC = c.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
             if (tokA.size >= 3 && tokC.size >= tokA.size && similar(tokC.takeLast(tokA.size), tokA)) return cur
+            // The same speech written again with different wording (a re-transcription): keep one copy.
+            if (tokA.size >= 6 && tokC.size >= 6) {
+                if (coverage(tokA, tokC) >= 0.7 && tokA.size <= tokC.size * 1.2) return cur   // only repeats what we have
+                if (coverage(tokC, tokA) >= 0.7 && tokA.size >= tokC.size * 0.9) return a     // contains everything we have, plus more
+            }
             var tail = a
             val maxK = minOf(c.length, a.length)
             for (k in maxK downTo 12) {                     // starts with the end of the previous text
@@ -296,12 +307,22 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
             return c + sep + tail
         }
 
-        /** True if the two word lists are almost the same (at least 80% of the words match in place). */
+        /** Share of the words in [x] that also appear in [y] (each word of [y] used once). */
+        private fun coverage(x: List<String>, y: List<String>): Double {
+            if (x.isEmpty()) return 0.0
+            val pool = HashMap<String, Int>()
+            for (w in y) pool[w] = (pool[w] ?: 0) + 1
+            var hit = 0
+            for (w in x) { val n = pool[w] ?: 0; if (n > 0) { hit++; pool[w] = n - 1 } }
+            return hit.toDouble() / x.size
+        }
+
+        /** True if the two word lists are almost the same (at least 75% of the words match in place). */
         private fun similar(x: List<String>, y: List<String>): Boolean {
             if (x.size != y.size || x.isEmpty()) return false
             var same = 0
             for (i in x.indices) if (x[i] == y[i]) same++
-            return same.toDouble() / x.size >= 0.8
+            return same.toDouble() / x.size >= 0.75
         }
 
         /** If the whole text (or a sentence) came out twice in a row, keep one. */
@@ -324,6 +345,17 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
             if (parts.size < 2) return t
             val kept = ArrayList<String>()
             for (p in parts) if (kept.isEmpty() || norm(kept.last()) != norm(p)) kept.add(p)
+            // The whole speech written twice with different wording: keep the longer copy.
+            if (kept.size >= 2) for (i in 1 until kept.size) {
+                val left = kept.subList(0, i).joinToString(" ")
+                val right = kept.subList(i, kept.size).joinToString(" ")
+                val tl = left.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
+                val tr = right.split(Regex("\\s+")).map { norm(it) }.filter { it.isNotEmpty() }
+                if (tl.size < 5 || tr.size < 5) continue
+                val small = if (tl.size <= tr.size) tl else tr
+                val big = if (tl.size <= tr.size) tr else tl
+                if (small.size >= big.size * 0.6 && coverage(small, big) >= 0.7) return if (tl.size > tr.size) left else right
+            }
             return kept.joinToString(" ")
         }
 

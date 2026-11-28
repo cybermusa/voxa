@@ -220,10 +220,12 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         chunkMs = 0; speechMs = 0; silenceRun = 0
     }
 
-    /** Text of the pieces already finished, used as context for the next one. */
-    private fun doneContext(): String = synchronized(pieces) {
-        joined(pieces.map { p -> if (p.future.isDone) try { p.future.get() } catch (_: Exception) { null } else null })
-    }
+    /**
+     * No earlier text is sent along with a piece any more: some newer models wrote the "context" into their
+     * answer again, which made the same sentences appear twice. Punctuation across pieces is fixed by the
+     * fragment flag and the final pass instead.
+     */
+    private fun doneContext(): String = ""
 
     private fun transcribeWithRetry(pcm: ByteArray, context: String, fragment: Boolean): String? {
         val waits = longArrayOf(800, 2000, 4500)
@@ -265,12 +267,12 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             // One more try for failed pieces (the network may be back now).
             for (i in texts.indices) {
                 if (texts[i] != null || cancelled) continue
-                texts[i] = try { RateBudget.record(); client.transcribePcm(list[i].pcm, joined(texts.take(i))) }
+                texts[i] = try { RateBudget.record(); client.transcribePcm(list[i].pcm, "") }
                 catch (e: GeminiClient.GeminiException) { lastError = e; null }
             }
             if (cancelled) return@Thread
             val failed = texts.any { it == null }
-            val joinedText = joined(texts)
+            val joinedText = LiveStream.collapseRepeats(joined(texts))
             // Several pieces: quick punctuation pass, but never wait more than POLISH_WAIT_MS for it.
             val text = if (!failed && texts.size > 1 && joinedText.isNotBlank()) {
                 val f = pool.submit<String> { client.polish(joinedText) }
@@ -311,7 +313,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
                 if (r == null) failed = true else text = r
             }
             if (cancelled) return@Thread
-            var out = text.orEmpty()
+            var out = LiveStream.collapseRepeats(text.orEmpty())
             // Bangla-only / English-only: a quick text pass, only when the text is not already in the right script.
             if (!failed && out.isNotBlank() && client.needsConversion(out)) out = client.convert(out)
             val err = lastError
@@ -381,13 +383,18 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         private const val KEEP_BEFORE = 3
         private const val KEEP_AFTER = 4
 
+        /** Joins the texts of the pieces. A piece that only says again what is already there is left out. */
         fun joined(list: List<String?>): String {
             val sb = StringBuilder()
             for (p in list) {
                 val t = p?.trim().orEmpty()
                 if (t.isEmpty()) continue
-                if (sb.isNotEmpty() && t.first() !in ".,?!।;:)" && !sb.last().isWhitespace()) sb.append(' ')
-                sb.append(t)
+                if (sb.isEmpty()) { sb.append(t); continue }
+                if (t.none { it.isLetterOrDigit() }) { sb.append(t); continue } // only punctuation: attach it
+                val before = sb.toString()
+                val merged = LiveStream.mergeText(before, t, true)
+                if (t.first() in ".,?!।;:)" && merged == "$before $t") sb.append(t)
+                else { sb.setLength(0); sb.append(merged) }
             }
             return sb.toString()
         }

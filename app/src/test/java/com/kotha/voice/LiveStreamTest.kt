@@ -171,6 +171,32 @@ class LiveStreamTest {
         assertEquals("আজকে আমি অফিসে যাব।", LiveStream.collapseRepeats("আজকে আমি অফিসে যাব। আজকে আমি অফিসে যাবো।").replace("যাবো", "যাব"))
     }
 
+    @Test fun rewordedRepeat_isCollapsed() {
+        val first = "আমি আজকে সকালে অফিসে গিয়ে সব কাজ শেষ করেছি।"
+        val reworded = "আজকে সকালে আমি অফিসে গিয়ে সব কাজ শেষ করে ফেলেছি।"
+        // New text that is the same speech again, worded differently: still only one copy.
+        assertEquals(first, LiveStream.mergeText(first, reworded, true))
+        // New text that contains what we had plus more: it replaces the old one.
+        val longer = "আজকে সকালে আমি অফিসে গিয়ে সব কাজ শেষ করেছি। তারপর বাসায় ফিরে এসে বিশ্রাম নিয়েছি।"
+        assertEquals(longer, LiveStream.mergeText(first, longer, true))
+        // A genuinely new sentence is added.
+        assertEquals("$first কালকে আমরা সবাই মিলে বাজারে যাব বলে ঠিক করেছি।", LiveStream.mergeText(first, "কালকে আমরা সবাই মিলে বাজারে যাব বলে ঠিক করেছি।", true))
+        // Whole speech twice with different wording at the end of the pipeline.
+        val once = LiveStream.collapseRepeats("$first তারপর বাসায় ফিরে এসে বিশ্রাম নিয়েছি। $longer")
+        assertEquals(1, Regex("বিশ্রাম").findAll(once).count())
+    }
+
+    @Test fun pieces_joinedWithoutDoubling() {
+        val a = "আমি আজকে সকালে অফিসে গিয়ে সব কাজ শেষ করেছি।"
+        // A model that wrote the previous piece into its answer again: only one copy stays.
+        assertEquals("$a তারপর বাসায় ফিরে এসে বিশ্রাম নিয়েছি।",
+            LiveTranscriber.joined(listOf(a, "আজকে সকালে আমি অফিসে গিয়ে সব কাজ শেষ করে ফেলেছি। তারপর বাসায় ফিরে এসে বিশ্রাম নিয়েছি।")).let { r ->
+                if (r.startsWith(a)) r else a + r.substringAfter("ফেলেছি।") })
+        assertEquals("আমি ভালো আছি। তুমি কেমন আছো?", LiveTranscriber.joined(listOf("আমি ভালো আছি।", "তুমি কেমন আছো?")))
+        assertEquals("আমি ভালো আছি।", LiveTranscriber.joined(listOf("আমি ভালো আছি", "।")))
+        assertEquals("না। না।", LiveTranscriber.joined(listOf("না।", "না।")))
+    }
+
     @Test fun collapseRepeats_wholeTextTwice() {
         assertEquals("আজকে আমি অফিসে যাব।", LiveStream.collapseRepeats("আজকে আমি অফিসে যাব। আজকে আমি অফিসে যাব।"))
         assertEquals("Hello, how are you?", LiveStream.collapseRepeats("Hello, how are you? Hello, how are you?"))
