@@ -388,7 +388,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         private const val MAX_PIECE_MS = 16_000L
         private const val PAUSE_MS = 500L
         private const val SPEC_PAUSE_MS = 400L
-        private const val STREAM_FLUSH_MS = 900L
+        private const val STREAM_FLUSH_MS = 500L
         private const val PREROLL_FRAMES = 4
         private const val CONVERT_WAIT_MS = 1_200L
         private const val MAX_TOTAL_MS = 10 * 60 * 1000L

@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.9.2
+- Instant streaming: the last words arrive faster after ✓. If the server is slow to finish them, the live text is used once it stops changing
+- Text is finished on shorter pauses (0.5 s instead of 0.9 s), so less is left when you press ✓
+
 ## 5.9.1
 - Back to fast: text is ready right after you press ✓, as in 5.8
 - Removed the extra clean-up request after every dictation; punctuation is fixed on the phone instantly

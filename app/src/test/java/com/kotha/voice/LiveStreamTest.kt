@@ -109,6 +109,30 @@ class LiveStreamTest {
         assertTrue("took $took ms", took < 300)
     }
 
+    @Test fun slowFinal_usesStableLiveGuessInsteadOfWaiting() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                when {
+                    text.contains("\"setup\"") -> webSocket.send("{\"setupComplete\":{}}")
+                    text.contains("audioStreamEnd") -> Thread {
+                        Thread.sleep(60)
+                        webSocket.send("{\"serverContent\":{\"interimInputTranscription\":{\"text\":\"শেষের কথাগুলো\"}}}")
+                        Thread.sleep(2500) // the final text is very late
+                        webSocket.send("{\"serverContent\":{\"inputTranscription\":{\"text\":\"শেষের কথাগুলো।\"}}}")
+                    }.start()
+                }
+            }
+        }))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(4) { s.sendAudio(pcm, true) }
+        val t0 = System.currentTimeMillis()
+        val text = s.finish()
+        val took = System.currentTimeMillis() - t0
+        s.close()
+        assertEquals("শেষের কথাগুলো", text)
+        assertTrue("took $took ms", took < 1000)
+    }
+
     @Test fun modeRejected_retriesWithoutMode() {
         fakeServer(listOf("hello there."), rejectModeOnce = true)
         val s = LiveStream(prefs, url()); s.open()
