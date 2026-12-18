@@ -32,7 +32,7 @@ import kotlin.math.sqrt
  *     saying anything more, that answer is already on its way (or done), so nothing new is sent.
  *  3. Piece size adapts to the free-tier rate limit, so we never trigger "too many requests".
  *  4. Silence is trimmed and audio is compressed before upload.
- *  5. Local punctuation cleanup runs in <1 ms; optional fast polish/conversion is strictly time-capped.
+ *  5. Local punctuation cleanup runs in <1 ms; a script fix (rare) is strictly time-capped.
  */
 class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
 
@@ -273,16 +273,12 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             if (cancelled) return@Thread
             val failed = texts.any { it == null }
             val joinedText = client.cleanLocalPunctuation(LiveStream.collapseRepeats(joined(texts)))
-            // Fast conditional cleanup: 0 ms extra when a single piece is already clean.
+            // Instant local cleanup only. A model pass runs just when the text is in the wrong script (rare).
             val text = if (!failed && joinedText.isNotBlank()) {
                 when {
                     client.needsConversion(joinedText) -> {
                         val f = pool.submit<String> { client.convert(joinedText) }
                         try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { joinedText }
-                    }
-                    texts.size > 1 -> {
-                        val f = pool.submit<String> { client.polish(joinedText) }
-                        try { client.cleanLocalPunctuation(f.get(POLISH_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { joinedText }
                     }
                     else -> joinedText
                 }
@@ -328,10 +324,6 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
                     client.needsConversion(out) -> {
                         val f = pool.submit<String> { client.convert(out) }
                         try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { out }
-                    }
-                    prefs.languageMode == 0 && out.length >= 16 -> {
-                        val f = pool.submit<String> { client.polish(out, readTimeoutMs = 1500) }
-                        try { client.cleanLocalPunctuation(f.get(STREAM_POLISH_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { out }
                     }
                     else -> out
                 }
@@ -394,13 +386,11 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
     companion object {
         const val SAMPLE_RATE = 16000
         private const val MAX_PIECE_MS = 16_000L
-        private const val PAUSE_MS = 750L
-        private const val SPEC_PAUSE_MS = 450L
-        private const val STREAM_FLUSH_MS = 1_100L
+        private const val PAUSE_MS = 500L
+        private const val SPEC_PAUSE_MS = 400L
+        private const val STREAM_FLUSH_MS = 900L
         private const val PREROLL_FRAMES = 4
-        private const val POLISH_WAIT_MS = 1_500L
-        private const val STREAM_POLISH_WAIT_MS = 1_200L
-        private const val CONVERT_WAIT_MS = 1_800L
+        private const val CONVERT_WAIT_MS = 1_200L
         private const val MAX_TOTAL_MS = 10 * 60 * 1000L
         private const val KEEP_BEFORE = 3
         private const val KEEP_AFTER = 4

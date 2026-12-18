@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.9.1
+- Back to fast: text is ready right after you press ✓, as in 5.8
+- Removed the extra clean-up request after every dictation; punctuation is fixed on the phone instantly
+- The script fix (Hindi/Arabic to Bengali) only runs when such letters actually appear
+- Pause timings are back to the 5.8 values
+
 ## 5.9
 - Dictation no longer drifts into Hindi or Arabic/Urdu letters: such text is detected and rewritten into Bengali or English
 - No stray "।" in the middle of a sentence when you pause while speaking
