@@ -272,7 +272,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             }
             if (cancelled) return@Thread
             val failed = texts.any { it == null }
-            val joinedText = LiveStream.collapseRepeats(joined(texts))
+            val joinedText = LiveStream.stripForeignScripts(LiveStream.collapseRepeats(joined(texts)))
             // Several pieces: quick punctuation pass, but never wait more than POLISH_WAIT_MS for it.
             val text = if (!failed && texts.size > 1 && joinedText.isNotBlank()) {
                 val f = pool.submit<String> { client.polish(joinedText) }
@@ -313,7 +313,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
                 if (r == null) failed = true else text = r
             }
             if (cancelled) return@Thread
-            var out = LiveStream.collapseRepeats(text.orEmpty())
+            var out = LiveStream.stripForeignScripts(LiveStream.collapseRepeats(text.orEmpty()))
             // Bangla-only / English-only: a quick text pass, only when the text is not already in the right script.
             if (!failed && out.isNotBlank() && client.needsConversion(out)) out = client.convert(out)
             val err = lastError

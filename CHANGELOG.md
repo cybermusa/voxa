@@ -1,5 +1,8 @@
 # Changelog
 
+## 5.9.4
+- Japanese, Chinese, Korean, Hindi, Arabic and other stray letters are removed from the text instantly on the phone (no extra request, no delay)
+
 ## 5.9.3
 - Dictation code is exactly the fast 5.8 code again (text ready right after ✓)
 - The 5.9 clean-up and language-hint changes are removed because they made dictation slower
