@@ -63,7 +63,14 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     }
 
     private fun setupJson(): String {
-        val transcription = JSONObject().put("languageCodes", org.json.JSONArray())
+        // Explicit language hints prevent auto-detection from drifting into Hindi (Devanagari) or Arabic/Urdu.
+        val codes = org.json.JSONArray().apply {
+            when (prefs.languageMode) {
+                1 -> put("bn-BD")
+                else -> { put("bn-BD"); put("en-US") }
+            }
+        }
+        val transcription = JSONObject().put("languageCodes", codes)
         if (variant == 0) transcription.put("mode", if (prefs.cleanMode) "SMART" else "VERBATIM")
         return JSONObject().put("setup", JSONObject()
             .put("model", "models/$MODEL")

@@ -1,0 +1,30 @@
+name: Build check
+
+# Compiles the app and runs the unit tests on every push to a branch other than main,
+# and on pull requests. This never publishes a release.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Unit tests and debug build
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voxa-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
