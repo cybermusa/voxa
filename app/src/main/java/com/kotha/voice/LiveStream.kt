@@ -115,7 +115,7 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
      * Ends the stretch of speech and waits for the last text. Returns the full text, or null if the
      * stream broke before everything arrived (the caller then falls back to a normal request).
      */
-    fun finish(maxWaitMs: Long = 1600): String? {
+    fun finish(maxWaitMs: Long = 3500): String? {
         val begin = now()
         synchronized(lock) {
             flushLocked()
@@ -342,31 +342,6 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
             return same.toDouble() / x.size >= 0.75
         }
 
-        /**
-         * Removes letters from scripts other than Bengali and Latin (Japanese, Chinese, Korean, Hindi, Arabic,
-         * Cyrillic ...) that the speech model sometimes adds by mistake. Pure local work, takes microseconds.
-         */
-        fun stripForeignScripts(text: String): String {
-            var changed = false
-            val sb = StringBuilder(text.length)
-            var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
-                val n = Character.charCount(cp)
-                val script = try { Character.UnicodeScript.of(cp) } catch (_: Exception) { Character.UnicodeScript.COMMON }
-                val keep = when {
-                    script == Character.UnicodeScript.BENGALI || script == Character.UnicodeScript.LATIN ||
-                        script == Character.UnicodeScript.INHERITED -> true
-                    script == Character.UnicodeScript.COMMON -> cp !in 0x3001..0x303F && cp !in 0xFF01..0xFF65 // CJK and full-width punctuation
-                    else -> false
-                }
-                if (keep) sb.appendCodePoint(cp) else { changed = true; if (cp == 0x3000) sb.append(' ') }
-                i += n
-            }
-            if (!changed) return text
-            return sb.toString().replace(Regex("[ \\t]{2,}"), " ").replace(Regex(" +([,.?!।;:])"), "$1").trim()
-        }
-
         /** If the whole text (or a sentence) came out twice in a row, keep one. */
         fun collapseRepeats(text: String): String {
             val t = text.trim()
@@ -404,8 +379,8 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
         const val MODEL = "gemini-3.5-transcribe-live"
         const val ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val QUIET_MS = 120L
-        private const val EARLY_GUESS_MS = 600L   // how long ✓ waits for the final text at least
-        private const val GUESS_STABLE_MS = 300L   // the live guess must have been unchanged for this long
+        private const val EARLY_GUESS_MS = 350L   // how long ✓ waits for the final text at least
+        private const val GUESS_STABLE_MS = 150L   // the live guess must have been unchanged for this long
         private const val HARD_WAIT_MS = 9_000L
         private const val NOT_READY_MS = 2_500L // connection still not up at ✓: go the normal way instead of waiting
         private const val HOURS_6 = 6L * 60 * 60 * 1000

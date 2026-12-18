@@ -272,7 +272,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             }
             if (cancelled) return@Thread
             val failed = texts.any { it == null }
-            val joinedText = client.cleanLocalPunctuation(LiveStream.stripForeignScripts(LiveStream.collapseRepeats(joined(texts))))
+            val joinedText = client.cleanLocalPunctuation(LiveStream.collapseRepeats(joined(texts)))
             // Instant local cleanup only. A model pass runs just when the text is in the wrong script (rare).
             val text = if (!failed && joinedText.isNotBlank()) {
                 when {
@@ -317,7 +317,7 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
                 if (r == null) failed = true else text = r
             }
             if (cancelled) return@Thread
-            var out = client.cleanLocalPunctuation(LiveStream.stripForeignScripts(LiveStream.collapseRepeats(text.orEmpty())))
+            var out = client.cleanLocalPunctuation(LiveStream.collapseRepeats(text.orEmpty()))
             // Fast conditional cleanup over the already-warmed HTTPS connection, strictly time-capped.
             if (!failed && out.isNotBlank()) {
                 out = when {
