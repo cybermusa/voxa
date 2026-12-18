@@ -63,7 +63,17 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
     }
 
     private fun setupJson(): String {
-        val transcription = JSONObject().put("languageCodes", org.json.JSONArray())
+        // Explicit language hints prevent auto-detection from drifting into Hindi (Devanagari) or Arabic/Urdu.
+        // English-only mode keeps automatic detection: with a Bengali hint first, English speech could come
+        // out in Bengali letters and then depend on the slower conversion step.
+        val codes = org.json.JSONArray().apply {
+            when (prefs.languageMode) {
+                1 -> put("bn-BD")
+                2 -> {}
+                else -> { put("bn-BD"); put("en-US") }
+            }
+        }
+        val transcription = JSONObject().put("languageCodes", codes)
         if (variant == 0) transcription.put("mode", if (prefs.cleanMode) "SMART" else "VERBATIM")
         return JSONObject().put("setup", JSONObject()
             .put("model", "models/$MODEL")
@@ -105,7 +115,7 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
      * Ends the stretch of speech and waits for the last text. Returns the full text, or null if the
      * stream broke before everything arrived (the caller then falls back to a normal request).
      */
-    fun finish(maxWaitMs: Long = 3500): String? {
+    fun finish(maxWaitMs: Long = 1600): String? {
         val begin = now()
         synchronized(lock) {
             flushLocked()
@@ -116,6 +126,13 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
                     return if (!needFinal && finals.isNotBlank()) finals.toString().trim() else null
                 }
                 if (ready && !needFinal && now - lastActivityAt >= QUIET_MS) break
+                // The server is slow to finalize the last words, but its live guess has stopped changing:
+                // take the guess now instead of waiting for the final text.
+                if (ready && needFinal && interim.isNotBlank() && now - begin >= EARLY_GUESS_MS &&
+                    now - lastActivityAt >= GUESS_STABLE_MS) {
+                    note("using the live guess after ${now - begin} ms")
+                    break
+                }
                 val deadline = if (!ready) begin + minOf(maxWaitMs, NOT_READY_MS)
                     else minOf(maxOf(readyAt, begin) + maxWaitMs, begin + HARD_WAIT_MS)
                 if (now >= deadline) {
@@ -386,7 +403,9 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
 
         const val MODEL = "gemini-3.5-transcribe-live"
         const val ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        private const val QUIET_MS = 220L
+        private const val QUIET_MS = 120L
+        private const val EARLY_GUESS_MS = 600L   // how long ✓ waits for the final text at least
+        private const val GUESS_STABLE_MS = 300L   // the live guess must have been unchanged for this long
         private const val HARD_WAIT_MS = 9_000L
         private const val NOT_READY_MS = 2_500L // connection still not up at ✓: go the normal way instead of waiting
         private const val HOURS_6 = 6L * 60 * 60 * 1000

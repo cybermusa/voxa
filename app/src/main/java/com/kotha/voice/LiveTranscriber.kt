@@ -32,7 +32,7 @@ import kotlin.math.sqrt
  *     saying anything more, that answer is already on its way (or done), so nothing new is sent.
  *  3. Piece size adapts to the free-tier rate limit, so we never trigger "too many requests".
  *  4. Silence is trimmed and audio is compressed before upload.
- *  5. The final punctuation pass has a hard time limit; if it is slow, the text is delivered without it.
+ *  5. Local punctuation cleanup runs in <1 ms; a script fix (rare) is strictly time-capped.
  */
 class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
 
@@ -89,10 +89,9 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         try { r.startRecording() } catch (e: Exception) { r.release(); return false }
 
         // Open the connection now (TLS handshake) while the user is still talking.
-        if (stream != null) {
-            stream.open()
-            if (prefs.languageMode != 0) pool.execute { client.warmUp() } // the language-mode text pass uses normal HTTPS
-        } else pool.execute { client.warmUp() }
+        // Always warm up HTTPS even in streaming mode so any quick cleanup/conversion finishes in <1s.
+        if (stream != null) stream.open()
+        pool.execute { client.warmUp() }
 
         record = r
         running = true
@@ -199,7 +198,8 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
     private fun speculate() {
         val pcm = trimmedChunk() ?: return
         val ctx = doneContext()
-        spec = Spec(frameSpeech.size, pcm, pool.submit<String?> { transcribeWithRetry(pcm, ctx, fragment = false) })
+        // Treat mid-recording speculative chunks as fragments so the model does not insert stray "।" at brief pauses.
+        spec = Spec(frameSpeech.size, pcm, pool.submit<String?> { transcribeWithRetry(pcm, ctx, fragment = live) })
     }
 
     /** Ends the current piece. Reuses the speculative request if nothing was said after it. */
@@ -272,11 +272,16 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             }
             if (cancelled) return@Thread
             val failed = texts.any { it == null }
-            val joinedText = LiveStream.stripForeignScripts(LiveStream.collapseRepeats(joined(texts)))
-            // Several pieces: quick punctuation pass, but never wait more than POLISH_WAIT_MS for it.
-            val text = if (!failed && texts.size > 1 && joinedText.isNotBlank()) {
-                val f = pool.submit<String> { client.polish(joinedText) }
-                try { f.get(POLISH_WAIT_MS, TimeUnit.MILLISECONDS) } catch (_: Exception) { joinedText }
+            val joinedText = client.cleanLocalPunctuation(LiveStream.stripForeignScripts(LiveStream.collapseRepeats(joined(texts))))
+            // Instant local cleanup only. A model pass runs just when the text is in the wrong script (rare).
+            val text = if (!failed && joinedText.isNotBlank()) {
+                when {
+                    client.needsConversion(joinedText) -> {
+                        val f = pool.submit<String> { client.convert(joinedText) }
+                        try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { joinedText }
+                    }
+                    else -> joinedText
+                }
             } else joinedText
             val err = lastError
             val audio = if (failed) session.toByteArray() else null
@@ -307,15 +312,22 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             var failed = false
             if (text.isNullOrBlank() && hadSpeech) {
                 // Streaming gave nothing: write the whole recording the normal way, so nothing is lost.
-                pool.execute { client.warmUp() }
                 val whole = if (session.size() > 0) session.toByteArray() else null
                 val r = if (whole != null) transcribeWithRetry(whole, "", false) else null
                 if (r == null) failed = true else text = r
             }
             if (cancelled) return@Thread
-            var out = LiveStream.stripForeignScripts(LiveStream.collapseRepeats(text.orEmpty()))
-            // Bangla-only / English-only: a quick text pass, only when the text is not already in the right script.
-            if (!failed && out.isNotBlank() && client.needsConversion(out)) out = client.convert(out)
+            var out = client.cleanLocalPunctuation(LiveStream.stripForeignScripts(LiveStream.collapseRepeats(text.orEmpty())))
+            // Fast conditional cleanup over the already-warmed HTTPS connection, strictly time-capped.
+            if (!failed && out.isNotBlank()) {
+                out = when {
+                    client.needsConversion(out) -> {
+                        val f = pool.submit<String> { client.convert(out) }
+                        try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { out }
+                    }
+                    else -> out
+                }
+            }
             val err = lastError
             val audio = if (failed) session.toByteArray() else null
             main.post {
@@ -376,9 +388,9 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         private const val MAX_PIECE_MS = 16_000L
         private const val PAUSE_MS = 500L
         private const val SPEC_PAUSE_MS = 400L
-        private const val STREAM_FLUSH_MS = 900L
+        private const val STREAM_FLUSH_MS = 500L
         private const val PREROLL_FRAMES = 4
-        private const val POLISH_WAIT_MS = 1_500L
+        private const val CONVERT_WAIT_MS = 1_200L
         private const val MAX_TOTAL_MS = 10 * 60 * 1000L
         private const val KEEP_BEFORE = 3
         private const val KEEP_AFTER = 4

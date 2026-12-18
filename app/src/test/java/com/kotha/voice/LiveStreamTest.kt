@@ -109,6 +109,30 @@ class LiveStreamTest {
         assertTrue("took $took ms", took < 300)
     }
 
+    @Test fun slowFinal_usesStableLiveGuessInsteadOfWaiting() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                when {
+                    text.contains("\"setup\"") -> webSocket.send("{\"setupComplete\":{}}")
+                    text.contains("audioStreamEnd") -> Thread {
+                        Thread.sleep(60)
+                        webSocket.send("{\"serverContent\":{\"interimInputTranscription\":{\"text\":\"শেষের কথাগুলো\"}}}")
+                        Thread.sleep(2500) // the final text is very late
+                        webSocket.send("{\"serverContent\":{\"inputTranscription\":{\"text\":\"শেষের কথাগুলো।\"}}}")
+                    }.start()
+                }
+            }
+        }))
+        val s = LiveStream(prefs, url()); s.open()
+        repeat(4) { s.sendAudio(pcm, true) }
+        val t0 = System.currentTimeMillis()
+        val text = s.finish()
+        val took = System.currentTimeMillis() - t0
+        s.close()
+        assertEquals("শেষের কথাগুলো", text)
+        assertTrue("took $took ms", took < 1000)
+    }
+
     @Test fun modeRejected_retriesWithoutMode() {
         fakeServer(listOf("hello there."), rejectModeOnce = true)
         val s = LiveStream(prefs, url()); s.open()
@@ -160,7 +184,7 @@ class LiveStreamTest {
         val f = LiveStream.Companion::stripForeignScripts
         assertEquals("আমি 1 টা কাজ করব।", f("আমি 1 \u65e5\u672c\u8a9e টা কাজ করব।"))        // Japanese after a digit
         assertEquals("hello world", f("hello \u0928\u092e\u0938\u094d\u0924\u0947 world"))  // Hindi
-        assertEquals("ঠিক আছে", f("ঠিক আছে\u3002"))                                           // Japanese full stop
+        assertEquals("ঠিক আছে", f("ঠিক আছে\u3002"))                                            // Japanese full stop
         assertEquals("আমি account খুলেছি, ঠিক আছে?", f("আমি account খুলেছি, ঠিক আছে?"))         // untouched
         assertEquals("র\u200d\u09cdয", f("র\u200d\u09cdয"))                                    // joiners kept
     }

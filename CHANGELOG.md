@@ -1,6 +1,7 @@
 # Changelog
 
 ## 5.9.4
+- Words are caught well again (the 5.9.2 recognition settings are back) and the wait after ✓ is capped at 1.6 seconds
 - Japanese, Chinese, Korean, Hindi, Arabic and other stray letters are removed from the text instantly on the phone (no extra request, no delay)
 
 ## 5.9.3
