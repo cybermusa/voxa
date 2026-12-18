@@ -66,7 +66,7 @@ class GeminiClient(private val prefs: Prefs) {
                         .put("mime_type", mime)
                         .put("data", Base64.encodeToString(audio, Base64.NO_WRAP))))
                     put(JSONObject().put("text", if (fragment)
-                        "Transcribe this audio following the rules. It is one part of a longer dictation cut at a brief pause, so it may start or end mid-sentence. Do NOT put a sentence-ending mark (।, .) at the very end unless that sentence is clearly grammatically complete; use a question mark only for a real question."
+                        "Transcribe this audio following the rules. It is one part of a longer dictation, cut where the speaker paused, so it may start or end in the middle of a sentence. Only put a sentence-ending mark (।, ?, !) at the very end if that sentence is clearly finished; a question mark only for a real question."
                         else "Transcribe this audio following the rules."))
                 })
             }))
@@ -85,60 +85,26 @@ class GeminiClient(private val prefs: Prefs) {
     }
 
     /**
-     * Instant (<1 ms) local cleanup for obvious punctuation mistakes introduced at pause splits.
+     * Final quick pass over text that was written in parts: fixes punctuation at the joins
+     * (a "।" or "?" in the middle of a sentence) and the script rule of the chosen language mode.
+     * Text only, no audio, so it is fast. Returns the input unchanged if anything looks wrong.
      */
-    fun cleanLocalPunctuation(text: String): String {
-        var s = text.trim()
-        if (s.isEmpty()) return s
-        // Remove stray dari immediately before common Bengali mid-sentence continuations/conjunctions
-        s = MID_SENTENCE_DARI.replace(s, " $1")
-        // Remove stray dari before a lowercase English word (clearly mid-sentence)
-        s = LOWERCASE_EN_DARI.replace(s, " $1")
-        // Collapse accidental repeated punctuation
-        s = s.replace(Regex("।{2,}"), "।")
-            .replace(Regex(",{2,}"), ",")
-            .replace(Regex("।\\s*,"), ",")
-            .replace(Regex(",\\s*।"), "।")
-            .replace(Regex("[ \\t]{2,}"), " ")
-        return s.trim()
-    }
-
-    /** True if the text contains unwanted scripts like Hindi (Devanagari) or Arabic/Urdu. */
-    fun hasForeignScript(text: String): Boolean = text.any { c ->
-        c in '\u0900'..'\u097F' || // Devanagari (Hindi)
-            c in '\u0600'..'\u06FF' || // Arabic / Urdu
-            c in '\u0750'..'\u077F' || // Arabic Supplement
-            c in '\u08A0'..'\u08FF' || // Arabic Extended-A
-            c in '\uFB50'..'\uFDFF' || // Arabic Presentation Forms-A
-            c in '\uFE70'..'\uFEFF'    // Arabic Presentation Forms-B
-    }
-
-    /**
-     * Final quick pass over dictated text: fixes punctuation (stray "।" or "?" mid-sentence),
-     * cleans up any stray foreign scripts, and enforces the chosen language mode's script rules.
-     * Text only, no audio, so it is fast (~0.5–0.9s on a warmed connection).
-     */
-    fun polish(text: String, readTimeoutMs: Int = 2500): String {
+    fun polish(text: String): String {
         val key = prefs.apiKey
         if (key.isBlank() || text.isBlank()) return text
         val script = when (prefs.languageMode) {
-            1 -> "- Everything MUST be in Bengali script only. If any English word is in Latin letters (except emails/links/numbers) or any word drifted into Hindi/Arabic/Urdu, write it cleanly in Bengali script as Bangladeshis spell it."
-            2 -> "- Everything MUST be in natural, fluent English (Latin A-Z letters only). Translate any remaining Bengali, Banglish, or misrecognized words into English."
-            else -> "- Keep the speaker's mix of Bengali and English. Bengali words stay in Bengali script. Any English word, loanword (like account, page, app, link, meeting, phone, update, message, video), brand name, or technical term written in Bengali script MUST be rewritten in English letters (A-Z). Fix any garbled Hindi/Arabic/Urdu characters back into the intended Bengali or English word."
+            1 -> "- Everything must be in Bengali script. If any English word is written in English letters, write it in Bengali script the way Bangladeshis spell it."
+            2 -> "- Everything must be in English."
+            else -> "- Keep the speaker's mix of Bengali and English. If an English word or English term (including brand and technical names) has been written in Bengali script, write it in English letters instead. Bengali words stay in Bengali script."
         }
-        val preserve = if (prefs.languageMode == 2)
-            "- Preserve the speaker's exact meaning and tone. Do not answer questions or add commentary."
-        else
-            "- Fix obvious speech-recognition typos or garbled words, but do NOT add new ideas, drop content, or rephrase the speaker's meaning."
         val sys = """
-You clean up dictated text from a Bangladeshi speaker. The text may have been joined from pause-split parts, so punctuation can be wrong (e.g. a "।" or "?" in the middle of a sentence, or missing commas/endings).
+You fix the punctuation of dictated text. The text was produced by joining several parts of ONE dictation that was split wherever the speaker paused, so punctuation at the joins can be wrong: a "।", "?" or "!" may sit in the middle of a sentence, or a sentence may be missing its ending.
 Rules:
-- ALLOWED SCRIPTS ONLY: Bengali (বাংলা) and English (A-Z) as specified below. NEVER output Hindi (Devanagari), Arabic, Urdu, or any other script.
 - Fix sentence-ending marks ("।" for Bengali sentences, "." for English sentences, "?" only for real questions, "!"), commas and spacing so it reads naturally.
 $script
-$preserve
+- Do NOT add, remove, reorder, translate or reword anything else. Keep every word.
 - Do not use em dashes (—).
-- Output ONLY the corrected text.
+- Output only the corrected text.
 """.trim()
         val body = JSONObject().apply {
             put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
@@ -150,51 +116,45 @@ $preserve
         if (!prefs.isNoThinking(model)) body.put("generationConfig",
             JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal")))
         val out = try {
-            parseText(request("POST", generateUrl(model), key, body.toString(), readTimeoutMs = readTimeoutMs))
+            parseText(request("POST", generateUrl(model), key, body.toString(), readTimeoutMs = 5000))
         } catch (e: GeminiException) {
             if (model == prefs.liteModel && (e.code == 404 || e.code == 400 || e.modelUnusable)) prefs.liteModel = ""
             if (e.code == 400 && e.detail.contains("think", true)) prefs.markNoThinking(model)
             return text
         } catch (e: Exception) { return text }
-        // Guard against runaway generations while allowing script fixes / translations.
+        // Guard: punctuation fixes barely change the length. Anything else means the model went off track.
         val ratio = out.length.toDouble() / text.length
-        val minR = if (prefs.languageMode == 2 || hasForeignScript(text)) 0.55 else 0.72
-        val maxR = if (prefs.languageMode == 2 || hasForeignScript(text)) 1.65 else 1.35
-        return if (out.isBlank() || ratio < minR || ratio > maxR) text else out
+        return if (out.isBlank() || ratio < 0.8 || ratio > 1.25) text else out
     }
 
     /** True if the text is not yet in the script/language the chosen mode asks for (so a conversion pass is needed). */
     fun needsConversion(text: String): Boolean = when (prefs.languageMode) {
-        1 -> hasForeignScript(text) || text.split(Regex("\\s+")).any { t ->
+        1 -> text.split(Regex("\\s+")).any { t ->
             !t.contains('@') && !t.contains("://") && !t.startsWith("www.", true) && Regex("[A-Za-z]{2,}").containsMatchIn(t)
         }
-        2 -> hasForeignScript(text) || text.any { it.isLetter() && it.code > 127 }
-        else -> hasForeignScript(text)
+        2 -> text.any { it in '\u0980'..'\u09FF' }
+        else -> false
     }
 
     /**
-     * Quick text-only pass for the language modes (and foreign-script recovery):
-     * - Mode 0: recovers garbled Hindi/Arabic/Urdu back into Bengali + English
-     * - Mode 1: writes English speech and words in Bengali script
-     * - Mode 2: translates Bengali/mixed/garbled text into fluent English
-     * Returns the input if anything goes wrong.
+     * Quick text-only pass for the language modes: Bangla-only writes English speech and English words in
+     * Bengali script, English-only translates Bengali into English. Returns the input if anything goes wrong.
      */
-    fun convert(text: String, readTimeoutMs: Int = 3000): String {
+    fun convert(text: String): String {
         val key = prefs.apiKey
         if (key.isBlank() || text.isBlank()) return text
         val task = when (prefs.languageMode) {
-            1 -> "Rewrite the text in natural, fluent Bengali, in Bengali script ONLY. Translate English sentences into Bengali, write English words inside Bengali sentences in Bengali script the way Bangladeshis spell them, and fix any misrecognized Hindi/Arabic/Urdu words back into Bengali. Keep email addresses, links and numbers as they are."
-            2 -> "Translate the entire text into natural, fluent English (Latin A-Z letters ONLY), keeping the meaning, tone and level of formality. If any part was misrecognized as Hindi, Arabic, or Urdu from Bengali speech, infer the intended meaning and write it in English. No Bengali, Hindi, or Arabic script in the output."
-            else -> "Fix any garbled Hindi, Arabic, or Urdu characters back into the intended Bangladeshi Bengali or English words. Keep Bengali words in Bengali script and English words/loanwords in English letters (A-Z). Fix natural punctuation."
+            1 -> "Rewrite the text in natural, fluent Bengali, in Bengali script only. English sentences are translated into Bengali. English words inside Bengali sentences are written in Bengali script the way Bangladeshis spell them. Keep email addresses, links and numbers as they are."
+            2 -> "Translate the text into natural, fluent English, keeping the meaning, tone and level of formality. No Bengali script in the output."
+            else -> return text
         }
         val sys = """
-You convert and clean dictated text from a Bangladeshi speaker. $task
+You convert dictated text. $task
 Rules:
-- ALLOWED SCRIPTS ONLY: Bengali (বাংলা) and/or English (A-Z) as required above. NEVER output Hindi (Devanagari), Arabic, or Urdu script.
-- Keep punctuation natural ("।" ends Bengali sentences, "." English ones, "?" for real questions, "," where needed).
+- Keep the punctuation natural ("।" ends Bengali sentences, "." English ones, "?" for real questions).
 - Do not add, drop or comment on anything. Do not answer questions in the text, only convert it.
 - Do not use em dashes (—).
-- Output ONLY the converted text.
+- Output only the converted text.
 """.trim()
         val body = JSONObject().apply {
             put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
@@ -205,7 +165,7 @@ Rules:
         if (!prefs.isNoThinking(model)) body.put("generationConfig",
             JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal")))
         return try {
-            parseText(request("POST", generateUrl(model), key, body.toString(), readTimeoutMs = readTimeoutMs)).ifBlank { text }
+            parseText(request("POST", generateUrl(model), key, body.toString(), readTimeoutMs = 5000)).ifBlank { text }
         } catch (e: GeminiException) {
             if (model == prefs.liteModel && (e.code == 404 || e.code == 400 || e.modelUnusable)) prefs.liteModel = ""
             if (e.code == 400 && e.detail.contains("think", true)) prefs.markNoThinking(model)
@@ -257,14 +217,14 @@ Rules:
     private fun systemPrompt(): String {
         // No example sentences here on purpose: models sometimes copy examples into the output.
         val lang = when (prefs.languageMode) {
-            1 -> """- OUTPUT LANGUAGE: Bengali ONLY, in Bengali script (বাংলা).
+            1 -> """- OUTPUT LANGUAGE: Bengali only, in Bengali script.
 - Bengali speech is written in Bengali. Any English sentences the speaker says are translated into natural, fluent Bengali.
 - English words used inside Bengali speech are written in Bengali script the way Bangladeshis normally spell them. No Latin letters, except email addresses, links and numbers."""
-            2 -> """- OUTPUT LANGUAGE: English ONLY, in Latin letters (A-Z).
-- Whatever language the speaker uses (Bengali, English or a mix), translate and write the ENTIRE result in natural, fluent English, keeping the meaning, tone and level of formality. NEVER output Bengali, Hindi, or Arabic script."""
-            else -> """- OUTPUT: keep the speaker's own mix of Bengali and English, like a bilingual Bangladeshi texting.
-- Words spoken in Bengali MUST be written in Bengali script (বাংলা) with standard Bangladeshi spelling.
-- Words spoken in English MUST be written in English letters (A-Z), NEVER transliterated into Bengali script. This includes common English loanwords used in everyday Bangladeshi speech (such as account, page, app, link, meeting, phone, update, message, video, problem, etc.), brand names, and technical terms.
+            2 -> """- OUTPUT LANGUAGE: English only.
+- Whatever language the speaker uses (Bengali, English or a mix), write the result in natural, fluent English. Bengali speech is translated accurately into English, keeping the meaning, tone and level of formality. No Bengali script."""
+            else -> """- OUTPUT: keep the speaker's own mix of languages, like a bilingual Bangladeshi texting.
+- Words spoken in Bengali are written in Bengali script with correct standard Bangladeshi spelling.
+- Words spoken in English stay in English letters. This includes English loanwords that are common in Bangladeshi speech, brand names and technical terms: write them in English letters, not Bengali script.
 - Do not translate anything. Never write Bengali words in Latin letters, and never write English words in Bengali script."""
         }
         val style = if (prefs.cleanMode) """
@@ -274,15 +234,14 @@ Rules:
 """.trimIndent() else "- Transcribe exactly what is said, word for word. Only add punctuation."
 
         return """
-You are a voice dictation engine inside a phone app. Convert the speech in the audio into the text the user wants typed. The speaker is Bangladeshi and speaks Bengali, English, or a natural mix of both.
+You are a voice dictation engine inside a phone app. Convert the speech in the audio into the text the user wants typed. The speaker is usually Bangladeshi and speaks Bengali, often mixed with English.
 
 Rules:
 - Output ONLY the text to type. No quotes, labels, explanations, notes or markdown.
-- ALLOWED SCRIPTS ONLY: Bengali (বাংলা) and English/Latin (A-Z) according to the output language rule below. NEVER output Hindi (Devanagari), Arabic, Urdu, or any other script under any circumstances, even if a word sounds phonetically similar.
 - Write ONLY words that are actually spoken in this audio. Never add, invent, complete or repeat anything else. Never repeat the context text.
 $lang
 - The output language rule above is strict and always wins, whatever language the speaker used.
-- Add natural punctuation: "।" at the end of completed Bengali sentences, "." for completed English sentences, and "?", "!", "," only where grammatically appropriate. Do not insert "।" in the middle of an unfinished sentence.
+- Add natural punctuation: "।" at the end of Bengali sentences, and "?", "!", "," where they belong.
 $style
 - If the speaker says a formatting command such as "নতুন লাইন" / "new line", "দাঁড়ি", "কমা", "প্রশ্নবোধক চিহ্ন" or "question mark", apply it instead of writing the words.
 - Do not use em dashes (—).
@@ -374,7 +333,5 @@ $style
     companion object {
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
         private const val EMPTY = "<<NO_SPEECH>>"
-        private val MID_SENTENCE_DARI = Regex("।\\s+(এবং|কিন্তু|আর|তো|যে|কারণ|অথবা|নাকি|তাহলে|বলে|করে|দিয়ে|দিয়ে|থেকে|জন্য|নিয়ে|নিয়ে|সাথে)(?=\\s|$)")
-        private val LOWERCASE_EN_DARI = Regex("।\\s+([a-z])")
     }
 }

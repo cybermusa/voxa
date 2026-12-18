@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.9.3
+- Dictation code is exactly the fast 5.8 code again (text ready right after ✓)
+- The 5.9 clean-up and language-hint changes are removed because they made dictation slower
+
 ## 5.9.2
 - English-only mode: speech is detected automatically again, so English no longer comes out in Bengali letters
 - Instant streaming: the last words arrive faster after ✓. If the server is slow to finish them, the live text is used once it stops changing
