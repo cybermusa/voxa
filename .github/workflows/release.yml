@@ -1,4 +1,5 @@
 name: Publish release
+# (re-run trigger: first 5.9.1 build hit a temporary network error)
 
 # Builds the signed APK from source and publishes a GitHub Release named after versionName in
 # app/build.gradle.kts (tag v<versionName>) with Voxa.apk and dist/RELEASE_NOTES.md.
