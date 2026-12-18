@@ -1,6 +1,7 @@
 # Changelog
 
 ## 5.9.2
+- English-only mode: speech is detected automatically again, so English no longer comes out in Bengali letters
 - Instant streaming: the last words arrive faster after ✓. If the server is slow to finish them, the live text is used once it stops changing
 - Text is finished on shorter pauses (0.5 s instead of 0.9 s), so less is left when you press ✓
 

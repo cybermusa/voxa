@@ -64,9 +64,12 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
 
     private fun setupJson(): String {
         // Explicit language hints prevent auto-detection from drifting into Hindi (Devanagari) or Arabic/Urdu.
+        // English-only mode keeps automatic detection: with a Bengali hint first, English speech could come
+        // out in Bengali letters and then depend on the slower conversion step.
         val codes = org.json.JSONArray().apply {
             when (prefs.languageMode) {
                 1 -> put("bn-BD")
+                2 -> {}
                 else -> { put("bn-BD"); put("en-US") }
             }
         }
