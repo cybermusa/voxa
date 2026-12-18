@@ -4,12 +4,10 @@ name: Publish release
 # app/build.gradle.kts (tag v<versionName>) with Voxa.apk and dist/RELEASE_NOTES.md.
 # Installed copies of Voxa older than that version ask for the update on next launch.
 #
-# One-time setup: Settings > Secrets and variables > Actions > New repository secret
-#   KEYSTORE_BASE64    your .jks file, encoded with:  base64 -w0 your-release-key.jks
-#   KEYSTORE_PASSWORD  store password
-#   KEY_ALIAS          key alias
-#   KEY_PASSWORD       key password
-# The key must be the same one the installed Voxa was signed with, or Android refuses the update.
+# Signing key: by default the key in signing/ is used. To keep a key private instead, add the repository
+# secrets KEYSTORE_BASE64 (base64 -w0 of the .jks), KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD;
+# when KEYSTORE_BASE64 is set it takes priority.
+# Every release must be signed with the same key, or Android refuses to update the installed app.
 on:
   push:
     branches: [main]
@@ -61,16 +59,19 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            test -n "${!v}" || { echo "::error::Secret $v is missing. Add the four signing secrets (see the top of this file)."; exit 1; }
-          done
-          echo "$KEYSTORE_BASE64" | base64 -d > release-key.jks
-          {
-            echo "storeFile=release-key.jks"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > keystore.properties
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using the key from the repository secrets."
+            echo "$KEYSTORE_BASE64" | base64 -d > release-key.jks
+            {
+              echo "storeFile=release-key.jks"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > keystore.properties
+          else
+            echo "No secrets set, using the key in signing/."
+            cp signing/keystore.properties keystore.properties
+          fi
 
       - name: Build signed APK
         if: steps.check.outputs.skip != 'true'

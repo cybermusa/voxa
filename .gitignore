@@ -10,3 +10,7 @@ local.properties
 *.keystore
 keystore.properties
 .kotlin/
+
+# Voxa release key lives in signing/ on purpose (see README)
+!signing/voxa-release-key.jks
+!signing/keystore.properties

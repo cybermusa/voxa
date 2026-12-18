@@ -84,7 +84,7 @@ Voxa checks this repository for new releases every time it opens. When a new ver
 
 Requirements: Android SDK 35, JDK 17 or newer.
 
-The release signing key is **not** part of this repository. To build a signed APK, place your keystore next to the project and add `keystore.properties` in the project root:
+The release signing key used by the GitHub workflow is stored in `signing/`, so anyone can read it; move it to repository secrets if you want it private. To build a signed APK, place your keystore next to the project and add `keystore.properties` in the project root:
 
 ```properties
 storeFile=your-release-key.jks
@@ -109,7 +109,7 @@ Without `keystore.properties` the release build is unsigned. Updates must always
 1. In `app/build.gradle.kts`, raise `versionCode` and `versionName` (for example `5.10`).
 2. Write the changes in **`dist/RELEASE_NOTES.md`**, one per line; the app shows them on its update screen.
 3. Commit and push to `main`.
-4. The **Publish release** workflow builds the APK from source, signs it with the key stored in the repository secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), creates the release `v5.10` and attaches `Voxa.apk`.
+4. The **Publish release** workflow builds the APK from source, signs it with the key in `signing/` (or with the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` if you set them), creates the release `v5.10` and attaches `Voxa.apk`.
 
 Every installed copy older than the new tag will ask for the update the next time it opens.
 </details>
