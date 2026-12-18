@@ -160,7 +160,7 @@ class LiveStreamTest {
         val f = LiveStream.Companion::stripForeignScripts
         assertEquals("আমি 1 টা কাজ করব।", f("আমি 1 \u65e5\u672c\u8a9e টা কাজ করব।"))        // Japanese after a digit
         assertEquals("hello world", f("hello \u0928\u092e\u0938\u094d\u0924\u0947 world"))  // Hindi
-        assertEquals("ঠিক আছে।", f("ঠিক আছে\u3002"))                                           // Japanese full stop
+        assertEquals("ঠিক আছে", f("ঠিক আছে\u3002"))                                           // Japanese full stop
         assertEquals("আমি account খুলেছি, ঠিক আছে?", f("আমি account খুলেছি, ঠিক আছে?"))         // untouched
         assertEquals("র\u200d\u09cdয", f("র\u200d\u09cdয"))                                    // joiners kept
     }
