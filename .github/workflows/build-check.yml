@@ -26,3 +26,13 @@ jobs:
         with:
           name: voxa-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      # Dry run of the release signing path with a throwaway key (nothing is published).
+      - name: Signed release build with a throwaway key
+        run: |
+          keytool -genkeypair -keystore release-key.jks -storepass testpass1 -keypass testpass1 \
+            -alias test -keyalg RSA -keysize 2048 -validity 2 -dname "CN=ci"
+          printf 'storeFile=release-key.jks\nstorePassword=testpass1\nkeyAlias=test\nkeyPassword=testpass1\n' > keystore.properties
+          ./gradlew --no-daemon assembleRelease
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk

@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.9
+- Dictation no longer drifts into Hindi or Arabic/Urdu letters: such text is detected and rewritten into Bengali or English
+- No stray "।" in the middle of a sentence when you pause while speaking
+- Live streaming now tells the server which languages to expect (Bengali and English)
+- The final clean-up passes have strict time limits, so text still appears fast
+
 ## 5.8
 - Fixed repeated text with newer models (such as Gemini 3.8 Flash): earlier text is no longer sent along as context, so models cannot write it again
 - A repeat is now removed even when it is worded differently, in both the standard and the streaming mode

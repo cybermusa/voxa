@@ -106,11 +106,10 @@ Without `keystore.properties` the release build is unsigned. Updates must always
 <details>
 <summary><b>Publishing a new version</b></summary>
 
-1. In `app/build.gradle.kts`, raise `versionCode` and `versionName` (for example `5.6`).
-2. Build the signed release APK and copy it to **`dist/Voxa.apk`**.
-3. Write the changes in **`dist/RELEASE_NOTES.md`**, one per line; the app shows them on its update screen.
-4. Commit and push to `main`.
-5. The **Publish release** workflow reads the version, creates the release `v5.6` and attaches `Voxa.apk`.
+1. In `app/build.gradle.kts`, raise `versionCode` and `versionName` (for example `5.10`).
+2. Write the changes in **`dist/RELEASE_NOTES.md`**, one per line; the app shows them on its update screen.
+3. Commit and push to `main`.
+4. The **Publish release** workflow builds the APK from source, signs it with the key stored in the repository secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), creates the release `v5.10` and attaches `Voxa.apk`.
 
 Every installed copy older than the new tag will ask for the update the next time it opens.
 </details>

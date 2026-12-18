@@ -1,13 +1,23 @@
 name: Publish release
 
-# Whenever dist/Voxa.apk changes on main, this publishes a GitHub Release named after
-# versionName in app/build.gradle.kts (tag v<versionName>), with the APK and dist/RELEASE_NOTES.md.
+# Builds the signed APK from source and publishes a GitHub Release named after versionName in
+# app/build.gradle.kts (tag v<versionName>) with Voxa.apk and dist/RELEASE_NOTES.md.
 # Installed copies of Voxa older than that version ask for the update on next launch.
+#
+# One-time setup: Settings > Secrets and variables > Actions > New repository secret
+#   KEYSTORE_BASE64    your .jks file, encoded with:  base64 -w0 your-release-key.jks
+#   KEYSTORE_PASSWORD  store password
+#   KEY_ALIAS          key alias
+#   KEY_PASSWORD       key password
+# The key must be the same one the installed Voxa was signed with, or Android refuses the update.
 on:
   push:
     branches: [main]
     paths:
-      - 'dist/Voxa.apk'
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
       - 'dist/RELEASE_NOTES.md'
       - '.github/workflows/release.yml'
   workflow_dispatch:
@@ -25,18 +35,60 @@ jobs:
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           test -n "$VERSION" || { echo "versionName not found"; exit 1; }
-          test -f dist/Voxa.apk || { echo "dist/Voxa.apk is missing"; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Publish v${{ env.VERSION }}
+      - name: Stop if this version is already released
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "v$VERSION" > /dev/null 2>&1; then
             echo "Release v$VERSION already exists, nothing to do."
-            exit 0
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
-          gh release create "v$VERSION" dist/Voxa.apk \
+
+      - uses: actions/setup-java@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up the signing key
+        if: steps.check.outputs.skip != 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            test -n "${!v}" || { echo "::error::Secret $v is missing. Add the four signing secrets (see the top of this file)."; exit 1; }
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > release-key.jks
+          {
+            echo "storeFile=release-key.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Build signed APK
+        if: steps.check.outputs.skip != 'true'
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Verify the APK is signed
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk Voxa.apk
+
+      - name: Publish v${{ env.VERSION }}
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" Voxa.apk \
             --target "$GITHUB_SHA" \
             --title "Voxa $VERSION" \
             --notes-file dist/RELEASE_NOTES.md \
