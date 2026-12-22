@@ -5,9 +5,8 @@ name: Publish release
 # app/build.gradle.kts (tag v<versionName>) with Voxa.apk and dist/RELEASE_NOTES.md.
 # Installed copies of Voxa older than that version ask for the update on next launch.
 #
-# Signing key: by default the key in signing/ is used. To keep a key private instead, add the repository
-# secrets KEYSTORE_BASE64 (base64 -w0 of the .jks), KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD;
-# when KEYSTORE_BASE64 is set it takes priority.
+# Signing key: if the folder signing/ exists its key is used. Without it the repository secrets
+# KEYSTORE_BASE64 (base64 -w0 of the .jks), KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD are used.
 # Every release must be signed with the same key, or Android refuses to update the installed app.
 on:
   push:
@@ -60,7 +59,13 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -f signing/keystore.properties ]; then
+            echo "Using the key in signing/."
+            cp signing/keystore.properties keystore.properties
+          else
+            for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+              test -n "${!v}" || { echo "::error::Secret $v is missing."; exit 1; }
+            done
             echo "Using the key from the repository secrets."
             echo "$KEYSTORE_BASE64" | base64 -d > release-key.jks
             {
@@ -69,9 +74,6 @@ jobs:
               echo "keyAlias=$KEY_ALIAS"
               echo "keyPassword=$KEY_PASSWORD"
             } > keystore.properties
-          else
-            echo "No secrets set, using the key in signing/."
-            cp signing/keystore.properties keystore.properties
           fi
 
       - name: Build signed APK
