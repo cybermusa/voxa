@@ -180,6 +180,16 @@ class LiveStreamTest {
         assertNull(text)
     }
 
+    @Test fun stripForeignScripts_removesJapaneseHindiArabicOnly() {
+        val f = LiveStream.Companion::stripForeignScripts
+        assertEquals("আমি 1 টা কাজ করব।", f("আমি 1 \u65e5\u672c\u8a9e টা কাজ করব।"))
+        assertEquals("hello world", f("hello \u0928\u092e\u0938\u094d\u0924\u0947 world"))
+        assertEquals("আমি ঠিক আছে", f("আমি \u0627\u0644\u0633\u0644\u0627\u0645 ঠিক আছে"))
+        assertEquals("ঠিক আছে", f("ঠিক আছে\u3002"))
+        assertEquals("আমি account খুলেছি, ঠিক আছে?", f("আমি account খুলেছি, ঠিক আছে?"))
+        assertEquals("র\u200d\u09cdয", f("র\u200d\u09cdয"))
+    }
+
     @Test fun mergeText_neverDoubles() {
         val m = LiveStream.Companion::mergeText
         assertEquals("আমি অফিসে যাব।", m("আমি অফিসে যাব।", "আমি অফিসে যাব।", true))      // same text again

@@ -276,11 +276,8 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             // Instant local cleanup only. A model pass runs just when the text is in the wrong script (rare).
             val text = if (!failed && joinedText.isNotBlank()) {
                 when {
-                    client.needsConversion(joinedText) -> {
-                        val f = pool.submit<String> { client.convert(joinedText) }
-                        try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { joinedText }
-                    }
-                    else -> joinedText
+                    client.needsConversion(joinedText) -> finishConversion(joinedText)
+                    else -> LiveStream.stripForeignScripts(joinedText)
                 }
             } else joinedText
             val err = lastError
@@ -321,11 +318,8 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
             // Fast conditional cleanup over the already-warmed HTTPS connection, strictly time-capped.
             if (!failed && out.isNotBlank()) {
                 out = when {
-                    client.needsConversion(out) -> {
-                        val f = pool.submit<String> { client.convert(out) }
-                        try { client.cleanLocalPunctuation(f.get(CONVERT_WAIT_MS, TimeUnit.MILLISECONDS)) } catch (_: Exception) { out }
-                    }
-                    else -> out
+                    client.needsConversion(out) -> finishConversion(out)
+                    else -> LiveStream.stripForeignScripts(out)
                 }
             }
             val err = lastError
@@ -383,6 +377,44 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         }
     }
 
+    /**
+     * Translation / script fix of the final text. Long text is split at sentence ends and converted in parallel,
+     * so the wait grows slowly with length. Letters from other scripts (Hindi, Arabic, Urdu, Japanese ...) that
+     * survive are removed locally, which takes no time.
+     */
+    private fun finishConversion(text: String): String {
+        val chunks = splitForConvert(text)
+        val longest = chunks.maxOf { it.length }
+        // Mode 0 only repairs stray foreign words (short wait, then they are removed locally).
+        // Modes 1 and 2 must convert the text, so they wait as long as the length needs.
+        val waitMs = if (prefs.languageMode == 0) 2_000L else (2_000L + longest * 8L).coerceAtMost(7_000L)
+        val futures = chunks.map { c -> pool.submit<String> { client.convert(c, (waitMs + 500).toInt()) } }
+        val deadline = System.currentTimeMillis() + waitMs
+        val parts = futures.mapIndexed { i, f ->
+            try { f.get(max(1L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) }
+            catch (_: Exception) { f.cancel(true); chunks[i] }
+        }
+        val joinedParts = if (parts.size == 1) parts[0] else parts.joinToString(" ")
+        return LiveStream.stripForeignScripts(client.cleanLocalPunctuation(joinedParts))
+    }
+
+    private fun splitForConvert(text: String): List<String> {
+        if (text.length < 260) return listOf(text)
+        val sentences = Regex("(?<=[\u0964.?!])\\s+").split(text).filter { it.isNotBlank() }
+        if (sentences.size < 2) return listOf(text)
+        val count = (text.length / 200).coerceIn(2, 3)
+        val target = text.length / count + 1
+        val chunks = mutableListOf<String>()
+        val sb = StringBuilder()
+        for (sentence in sentences) {
+            if (sb.isNotEmpty() && sb.length + sentence.length > target && chunks.size < count - 1) { chunks.add(sb.toString()); sb.clear() }
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(sentence)
+        }
+        if (sb.isNotEmpty()) chunks.add(sb.toString())
+        return chunks
+    }
+
     companion object {
         const val SAMPLE_RATE = 16000
         private const val MAX_PIECE_MS = 16_000L
@@ -390,7 +422,6 @@ class LiveTranscriber(private val prefs: Prefs, private val cb: Callback) {
         private const val SPEC_PAUSE_MS = 400L
         private const val STREAM_FLUSH_MS = 500L
         private const val PREROLL_FRAMES = 4
-        private const val CONVERT_WAIT_MS = 1_200L
         private const val MAX_TOTAL_MS = 10 * 60 * 1000L
         private const val KEEP_BEFORE = 3
         private const val KEEP_AFTER = 4

@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.9.6
+- English mode: long Bengali speech is now translated fully (long text is split and translated in parallel, and the wait grows with the length instead of giving up after 1.2 s)
+- Hindi, Arabic, Urdu, Japanese and other stray letters that are left over are removed instantly on the phone
+
 ## 5.9.5
 - Dictation code is exactly the 5.9.2 code again, which caught words best
 - The 5.9.3 and 5.9.4 changes are removed (they caused missed words and doubled text)

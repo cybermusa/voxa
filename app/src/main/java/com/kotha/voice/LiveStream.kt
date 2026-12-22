@@ -342,6 +342,31 @@ class LiveStream(private val prefs: Prefs, private val endpoint: String = ENDPOI
             return same.toDouble() / x.size >= 0.75
         }
 
+        /**
+         * Removes letters from scripts other than Bengali and Latin (Japanese, Chinese, Korean, Hindi, Arabic,
+         * Cyrillic ...) that the speech model sometimes adds by mistake. Pure local work, takes microseconds.
+         */
+        fun stripForeignScripts(text: String): String {
+            var changed = false
+            val sb = StringBuilder(text.length)
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val n = Character.charCount(cp)
+                val script = try { Character.UnicodeScript.of(cp) } catch (_: Exception) { Character.UnicodeScript.COMMON }
+                val keep = when {
+                    script == Character.UnicodeScript.BENGALI || script == Character.UnicodeScript.LATIN ||
+                        script == Character.UnicodeScript.INHERITED -> true
+                    script == Character.UnicodeScript.COMMON -> cp !in 0x3001..0x303F && cp !in 0xFF01..0xFF65 // CJK and full-width punctuation
+                    else -> false
+                }
+                if (keep) sb.appendCodePoint(cp) else { changed = true; if (cp == 0x3000) sb.append(' ') }
+                i += n
+            }
+            if (!changed) return text
+            return sb.toString().replace(Regex("[ \\t]{2,}"), " ").replace(Regex(" +([,.?!।;:])"), "$1").trim()
+        }
+
         /** If the whole text (or a sentence) came out twice in a row, keep one. */
         fun collapseRepeats(text: String): String {
             val t = text.trim()
